@@ -24,3 +24,4 @@ hdiutil create -volname "MAPLE" -srcfolder "$STAGE_DIR" -ov -format UDZO "$OUT_D
 
 echo ""
 echo "Created: $OUT_DMG"
+

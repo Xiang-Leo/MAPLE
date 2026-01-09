@@ -91,6 +91,19 @@ uvicorn backend.app.main:app --reload
   - Upload a JSON configuration with a `tileUrl` field (and optional `name`, `attribution`, `maxZoom`, or a nested `options` object).
   - Restore the default OpenStreetMap basemap.
 
+### Map engine switch (Leaflet / MapLibre)
+
+MAPLE keeps **Leaflet as the default map engine**. An experimental **MapLibre (WebGL)** renderer is available to draw the same GeoJSON layers (points + migration lines).
+
+- **UI switch**: In **Map & Operations**, change **Map engine** to `MapLibre (experimental)`. The page will reload with the selected engine.
+- **URL switch**: append `?map=maplibre` to the page URL. Remove it to go back to Leaflet.
+- **Data source**:
+  - If you have run **Discrete Pathways** analysis, MapLibre will prefer the backend-exported `map.geojson` (includes `weight`, `posterior_support`, etc. when available).
+  - Otherwise it falls back to a frontend-derived GeoJSON built from the currently loaded tree.
+- **Edge threshold filter**: In MapLibre mode, the **Edge threshold** slider is enabled only when a numeric edge metric exists (prefers `weight`, then `posterior_support`, then `bayes_factor`).
+
+Note: MapLibre is **lazy-loaded** from `unpkg.com` (pinned to `maplibre-gl@4.7.1`) only when you switch to MapLibre mode, so the default Leaflet flow is not impacted.
+
 Example JSON configuration:
 
 ```json
@@ -115,6 +128,15 @@ Example JSON configuration:
 
 - Add PyTest suites in `tests/` to cover parsing, trait extraction, and geographic utilities.
 - Place sample MCC trees in `data/` for quick reloads during development.
+
+### Smoke test
+
+If you want a lightweight check that the frontend can be served and the map engine switch is present:
+
+```bash
+chmod +x scripts/smoke/map_engine_switch.sh
+./scripts/smoke/map_engine_switch.sh
+```
 
 Contributions and feature requests are always welcome—tailor the tool to suit your analyses.
 

@@ -96,6 +96,27 @@
                 </label>
                 <span class="control-hint">Drag to select branches and sync them with the map.</span>
               </div>
+              <div class="control-block">
+                <label for="metadata-selection-trait">Metadata branch filter</label>
+                <select id="metadata-selection-trait" disabled>
+                  <option value="">Upload metadata to unlock traits</option>
+                </select>
+                <span class="control-hint">Choose a trait (e.g. clade, region) to target a branch.</span>
+              </div>
+              <div class="control-block">
+                <label for="metadata-selection-value">Branch value</label>
+                <select id="metadata-selection-value" disabled>
+                  <option value="">Select a trait first</option>
+                </select>
+              </div>
+              <div class="control-inline">
+                <button id="metadata-selection-apply" type="button" class="ghost-button" disabled>
+                  Select branch
+                </button>
+                <button id="metadata-selection-clear" type="button" class="ghost-button" disabled>
+                  Clear metadata filter
+                </button>
+              </div>
               <button id="reset-tree" type="button" class="ghost-button">Reset View</button>
               <button id="export-tree" type="button" class="ghost-button">Download Tree SVG</button>
               <div class="download-group">
@@ -108,6 +129,27 @@
           <div class="sidebar-section">
             <h2 class="sidebar-heading">Map &amp; Operations</h2>
             <div class="control-set">
+              <div class="control-block">
+                <label for="map-engine">Map engine</label>
+                <select id="map-engine">
+                  <option value="leaflet" selected>Leaflet (default)</option>
+                  <option value="maplibre">MapLibre (experimental)</option>
+                </select>
+                <span class="control-hint">Tip: you can also use <code>?map=maplibre</code> in the URL.</span>
+              </div>
+              <div class="control-block">
+                <label for="map-path-style">Migration path style</label>
+                <select id="map-path-style">
+                  <option value="straight" selected>Straight segments</option>
+                  <option value="curve">Smooth arcs</option>
+                </select>
+                <span class="control-hint">Use arcs to soften long-haul connections.</span>
+              </div>
+              <div class="control-block">
+                <label for="edge-threshold">Edge threshold</label>
+                <input type="range" id="edge-threshold" min="0" max="1" step="0.01" value="0" disabled />
+                <span id="edge-threshold-label" class="control-hint">MapLibre-only (requires weight/support fields).</span>
+              </div>
               <div class="control-field">
                 <label for="map-tile-url">Custom Map Link</label>
                 <input
@@ -172,6 +214,9 @@
                   <div class="timeline-controls">
                     <button id="play-migration" type="button" class="ghost-button" disabled>Play</button>
                     <input type="range" id="timeline-slider" min="0" max="1" step="0.01" value="0" disabled />
+                    <button id="download-animation" type="button" class="ghost-button" disabled>
+                      Download animation
+                    </button>
                     <span id="timeline-label">No timeline</span>
                   </div>
                 </div>
@@ -344,6 +389,11 @@
 
     <script src="https://d3js.org/d3.v7.min.js" crossorigin="anonymous"></script>
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+    <!-- Experimental map engine: MapLibre (lazy-loaded; does not affect default Leaflet flow). -->
+    <script src="map/schema.js?v=0.1" defer></script>
+    <script src="map/maplibre/loader.js?v=0.1" defer></script>
+    <script src="map/maplibre/engine.js?v=0.1" defer></script>
+    <script src="map/maplibre/bridge.js?v=0.1" defer></script>
     <script src="js/main.js?v=0.2"></script>
   </body>
 </html>

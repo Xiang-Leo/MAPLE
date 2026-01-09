@@ -26,6 +26,11 @@ const timelineSlider = document.getElementById('timeline-slider');
 const playMigrationButton = document.getElementById('play-migration');
 const timelineLabel = document.getElementById('timeline-label');
 const brushToggleCheckbox = document.getElementById('enable-brush');
+const metadataSelectionTraitSelect = document.getElementById('metadata-selection-trait');
+const metadataSelectionValueSelect = document.getElementById('metadata-selection-value');
+const metadataSelectionApplyButton = document.getElementById('metadata-selection-apply');
+const metadataSelectionClearButton = document.getElementById('metadata-selection-clear');
+const downloadAnimationButton = document.getElementById('download-animation');
 const selectionInfoEl = document.getElementById('selection-info');
 const selectionInfoViewState = {
   placeholder: null,
@@ -53,6 +58,10 @@ const mapTileUrlInput = document.getElementById('map-tile-url');
 const applyMapLinkButton = document.getElementById('apply-map-link');
 const resetMapButton = document.getElementById('reset-map');
 const mapStatusEl = document.getElementById('map-status');
+const mapEngineSelect = document.getElementById('map-engine');
+const mapPathStyleSelect = document.getElementById('map-path-style');
+const edgeThresholdInput = document.getElementById('edge-threshold');
+const edgeThresholdLabel = document.getElementById('edge-threshold-label');
 const treeMapContainer = document.getElementById('tree-map-container');
 const treeMapResizer = document.getElementById('tree-map-resizer');
 const treeHeightResizer = document.getElementById('tree-height-resizer');
@@ -96,6 +105,44 @@ const defaultMapConfig = {
 };
 
 let currentMapConfig = null;
+
+const mapEngineState = {
+  engine: 'leaflet',
+};
+
+function resolveInitialMapEngine() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const value = (params.get('map') || '').trim().toLowerCase();
+    if (value === 'maplibre') {
+      return 'maplibre';
+    }
+  } catch (error) {
+    // Ignore URL parsing errors.
+  }
+  return 'leaflet';
+}
+
+function isMapLibreEngine() {
+  return mapEngineState.engine === 'maplibre';
+}
+
+function setMapEngine(engine, options = {}) {
+  const normalized = engine === 'maplibre' ? 'maplibre' : 'leaflet';
+  mapEngineState.engine = normalized;
+  if (mapEngineSelect) {
+    mapEngineSelect.value = normalized;
+  }
+  if (options.reload) {
+    const url = new URL(window.location.href);
+    if (normalized === 'maplibre') {
+      url.searchParams.set('map', 'maplibre');
+    } else {
+      url.searchParams.delete('map');
+    }
+    window.location.href = url.toString();
+  }
+}
 
 const colorState = {
   trait: null,
@@ -141,6 +188,13 @@ let controlsInitialized = false;
 let zoomBehavior = null;
 let zoomLayer = null;
 let traitSummaryCache = null;
+
+function ensureTraitStats(nodes = []) {
+  if (!traitStatsCache && Array.isArray(nodes) && nodes.length > 0) {
+    traitStatsCache = analyzeTraits(nodes);
+  }
+  return traitStatsCache;
+}
 
 function ensureD3() {
   if (typeof window.d3 === 'undefined') {
@@ -388,8 +442,19 @@ const animationState = {
   useTimelineFilter: false,
 };
 
+const animationExportState = {
+  busy: false,
+};
+
 const selectionState = {
   nodeIds: new Set(),
+};
+
+const metadataSelectionState = {
+  trait: '',
+  value: '',
+  active: false,
+  appliedCount: 0,
 };
 
 const brushState = {
@@ -427,6 +492,10 @@ const mapRenderState = {
   edgeLayers: [],
   nodeById: new Map(),
   displayedNodeIds: new Set(),
+};
+
+const mapPathStyleState = {
+  mode: 'straight',
 };
 
 let cachedNodeMap = new Map();
@@ -1009,6 +1078,7 @@ function updateTraitOptions(nodes) {
     vizState.colorTrait = 'auto';
   }
   colorSelect.value = desired;
+  refreshMetadataSelectionTraitOptions();
 }
 
 function getNodeColor(node) {
@@ -1273,6 +1343,13 @@ function downloadBlob(blob, filename) {
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
+}
+
+function waitMs(durationMs) {
+  const timeout = Number.isFinite(durationMs) ? Math.max(0, durationMs) : 0;
+  return new Promise((resolve) => {
+    setTimeout(resolve, timeout);
+  });
 }
 
 function renderTree(payload) {
@@ -1777,7 +1854,87 @@ function buildNodePopup(node, approxYear = null) {
   return html;
 }
 
+function isValidCoordinatePair(coord) {
+  return Array.isArray(coord)
+    && coord.length >= 2
+    && Number.isFinite(coord[0])
+    && Number.isFinite(coord[1]);
+}
+
+function buildEdgePathCoordinates(startCoord, endCoord, options = {}) {
+  if (!isValidCoordinatePair(startCoord) || !isValidCoordinatePair(endCoord)) {
+    return [];
+  }
+  if (mapPathStyleState.mode !== 'curve') {
+    return [startCoord, endCoord];
+  }
+  const segments = Number.isFinite(options.segments) ? options.segments : null;
+  return buildCurvedEdgeCoordinates(startCoord, endCoord, segments);
+}
+
+function buildCurvedEdgeCoordinates(startCoord, endCoord, segmentsOverride = null) {
+  const [lat1, lon1] = startCoord;
+  const [lat2, lon2] = endCoord;
+  const dx = lon2 - lon1;
+  const dy = lat2 - lat1;
+  const distance = Math.sqrt((dx * dx) + (dy * dy));
+  if (!Number.isFinite(distance) || distance < 1e-6) {
+    return [startCoord, endCoord];
+  }
+  const normalizedDistance = Math.min(Math.max(distance, 0.05), 25);
+  const baseCurvature = 0.28;
+  const hashSeed = Math.abs(Math.floor((lat1 + lon1 + lat2 + lon2) * 10)) || 1;
+  const direction = (hashSeed % 2 === 0) ? 1 : -1;
+  const offsetMagnitude = normalizedDistance * baseCurvature * direction;
+  const normX = -dy / distance;
+  const normY = dx / distance;
+  const midLat = (lat1 + lat2) / 2;
+  const midLon = (lon1 + lon2) / 2;
+  const controlLat = midLat + (normY * offsetMagnitude);
+  const controlLon = midLon + (normX * offsetMagnitude);
+  let segments = segmentsOverride;
+  if (!Number.isFinite(segments) || segments <= 0) {
+    segments = Math.max(10, Math.min(48, Math.round(normalizedDistance * 20)));
+  }
+  const points = [];
+  for (let step = 0; step <= segments; step += 1) {
+    const t = step / segments;
+    const oneMinusT = 1 - t;
+    const lat = (oneMinusT * oneMinusT * lat1)
+      + (2 * oneMinusT * t * controlLat)
+      + (t * t * lat2);
+    const lon = (oneMinusT * oneMinusT * lon1)
+      + (2 * oneMinusT * t * controlLon)
+      + (t * t * lon2);
+    points.push([lat, lon]);
+  }
+  return points;
+}
+
 function renderMap(payload) {
+  if (isMapLibreEngine()) {
+    const tileUrl = (currentMapConfig && currentMapConfig.tileUrl) ? currentMapConfig.tileUrl : defaultMapConfig.tileUrl;
+    const geojsonUrl = discreteState && discreteState.exports ? discreteState.exports.map_geojson : null;
+    const geojsonFallback = buildMapGeoJSON(payload);
+    if (!window.MAPLEMapLibreBridge || typeof window.MAPLEMapLibreBridge.render !== 'function') {
+      setMapStatus('MapLibre bridge is not available. Refresh the page or switch back to Leaflet.', true);
+      return;
+    }
+    window.MAPLEMapLibreBridge.render({
+      geojsonUrl,
+      geojsonFallback,
+      tileUrl,
+      containerId: 'map',
+      edgeFilter: {
+        sliderEl: edgeThresholdInput,
+        labelEl: edgeThresholdLabel,
+      },
+    }).catch((error) => {
+      console.error(error);
+      setMapStatus(`MapLibre render failed: ${error.message}`, true);
+    });
+    return;
+  }
   const mapInstance = ensureMap();
   if (!mapInstance || !ensureLeaflet() || !geoLayerGroup) {
     return;
@@ -1854,7 +2011,12 @@ function renderMap(payload) {
         weight: 1,
         opacity: 0.25,
       };
-      const polyline = L.polyline([parentCoord, childCoord], baseStyle);
+      const pathCoords = buildEdgePathCoordinates(parentCoord, childCoord);
+      if (!pathCoords.length) {
+        return;
+      }
+      const latLngs = pathCoords.map((coord) => L.latLng(coord[0], coord[1]));
+      const polyline = L.polyline(latLngs, baseStyle);
       geoLayerGroup.addLayer(polyline);
       mapRenderState.edgeLayers.push({
         layer: polyline,
@@ -2171,25 +2333,23 @@ function drawMapEdgesOnCanvas(ctx, edges, selectedIds = null) {
   if (!leafletMap || !Array.isArray(edges)) {
     return;
   }
+  const toPoint = (coord) => {
+    if (!coord || !Array.isArray(coord) || coord.length < 2) {
+      return null;
+    }
+    const latLng = window.L && typeof window.L.latLng === 'function'
+      ? window.L.latLng(coord[0], coord[1])
+      : { lat: coord[0], lng: coord[1] };
+    return leafletMap.latLngToContainerPoint(latLng);
+  };
   edges.forEach((edge) => {
     const parentCoord = nodeCoordinateCache.get(edge.parent_id);
     const childCoord = nodeCoordinateCache.get(edge.child_id);
     if (!parentCoord || !childCoord) {
       return;
     }
-    const startLatLng = Array.isArray(parentCoord)
-      ? (window.L && typeof window.L.latLng === 'function'
-        ? window.L.latLng(parentCoord[0], parentCoord[1])
-        : { lat: parentCoord[0], lng: parentCoord[1] })
-      : parentCoord;
-    const endLatLng = Array.isArray(childCoord)
-      ? (window.L && typeof window.L.latLng === 'function'
-        ? window.L.latLng(childCoord[0], childCoord[1])
-        : { lat: childCoord[0], lng: childCoord[1] })
-      : childCoord;
-    const start = leafletMap.latLngToContainerPoint(startLatLng);
-    const end = leafletMap.latLngToContainerPoint(endLatLng);
-    if (!start || !end) {
+    const path = buildEdgePathCoordinates(parentCoord, childCoord);
+    if (!Array.isArray(path) || path.length < 2) {
       return;
     }
     const isSelected = selectedIds instanceof Set
@@ -2200,9 +2360,23 @@ function drawMapEdgesOnCanvas(ctx, edges, selectedIds = null) {
     ctx.lineWidth = isSelected ? 2.6 : 1.2;
     ctx.strokeStyle = isSelected ? selectionHighlightColor : '#334155';
     ctx.beginPath();
-    ctx.moveTo(start.x, start.y);
-    ctx.lineTo(end.x, end.y);
-    ctx.stroke();
+    let started = false;
+    for (let i = 0; i < path.length; i += 1) {
+      const coord = path[i];
+      const point = toPoint(coord);
+      if (!point) {
+        continue;
+      }
+      if (!started) {
+        ctx.moveTo(point.x, point.y);
+        started = true;
+      } else {
+        ctx.lineTo(point.x, point.y);
+      }
+    }
+    if (started) {
+      ctx.stroke();
+    }
     ctx.restore();
   });
 }
@@ -2310,9 +2484,9 @@ function drawMigrationTimelineOnCanvas(ctx, selectedIds = null) {
     if (filterBySelection && (!selectedIds.has(event.parentId) || !selectedIds.has(event.childId))) {
       return;
     }
-    const startPoint = toPoint(event.startCoord);
-    const endPoint = toPoint(event.endCoord);
-    if (!startPoint || !endPoint) {
+    const pathCoords = buildEdgePathCoordinates(event.startCoord, event.endCoord, { segments: 32 });
+    const pathPoints = pathCoords.map((coord) => toPoint(coord)).filter(Boolean);
+    if (pathPoints.length < 2) {
       return;
     }
     const childNode = nodeLookup ? nodeLookup.get(event.childId) : null;
@@ -2322,8 +2496,13 @@ function drawMigrationTimelineOnCanvas(ctx, selectedIds = null) {
     ctx.lineWidth = 2.2;
     ctx.strokeStyle = eventColor;
     ctx.beginPath();
-    ctx.moveTo(startPoint.x, startPoint.y);
-    ctx.lineTo(endPoint.x, endPoint.y);
+    pathPoints.forEach((point, idx) => {
+      if (idx === 0) {
+        ctx.moveTo(point.x, point.y);
+      } else {
+        ctx.lineTo(point.x, point.y);
+      }
+    });
     ctx.stroke();
     ctx.restore();
     if (!latestEvent || event.endYear > latestEvent.endYear) {
@@ -2332,16 +2511,21 @@ function drawMigrationTimelineOnCanvas(ctx, selectedIds = null) {
   });
 
   if (latestEvent) {
-    const startPoint = toPoint(latestEvent.startCoord);
-    const endPoint = toPoint(latestEvent.endCoord);
-    if (startPoint && endPoint) {
+    const pathCoords = buildEdgePathCoordinates(latestEvent.startCoord, latestEvent.endCoord, { segments: 32 });
+    const pathPoints = pathCoords.map((coord) => toPoint(coord)).filter(Boolean);
+    if (pathPoints.length >= 2) {
       ctx.save();
       ctx.globalAlpha = 0.85;
       ctx.lineWidth = 3;
       ctx.strokeStyle = latestEvent.color || selectionHighlightColor;
       ctx.beginPath();
-      ctx.moveTo(startPoint.x, startPoint.y);
-      ctx.lineTo(endPoint.x, endPoint.y);
+      pathPoints.forEach((point, idx) => {
+        if (idx === 0) {
+          ctx.moveTo(point.x, point.y);
+        } else {
+          ctx.lineTo(point.x, point.y);
+        }
+      });
       ctx.stroke();
       ctx.restore();
     }
@@ -2704,6 +2888,261 @@ function applyMetadataToNodes(payload) {
   return { matched, columns };
 }
 
+function updateMetadataSelectionControlsState() {
+  if (metadataSelectionApplyButton) {
+    const canApply = Boolean(metadataSelectionState.trait) && Boolean(metadataSelectionState.value);
+    metadataSelectionApplyButton.disabled = !canApply;
+  }
+  if (metadataSelectionClearButton) {
+    const canClear = Boolean(metadataSelectionState.active)
+      || Boolean(metadataSelectionState.trait)
+      || Boolean(metadataSelectionState.value);
+    metadataSelectionClearButton.disabled = !canClear;
+  }
+}
+
+function populateMetadataSelectionValueOptions(traitKey) {
+  if (!metadataSelectionValueSelect) {
+    return;
+  }
+  metadataSelectionValueSelect.innerHTML = '';
+  const stats = ensureTraitStats(cachedPayload?.nodes || []);
+  if (!traitKey) {
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = stats && stats.size
+      ? 'Select a trait first'
+      : 'Upload metadata to unlock values';
+    metadataSelectionValueSelect.appendChild(placeholder);
+    metadataSelectionValueSelect.disabled = true;
+    updateMetadataSelectionControlsState();
+    return;
+  }
+  const info = stats instanceof Map ? stats.get(traitKey) : null;
+  if (!info || info.type !== 'categorical' || !(info.values instanceof Map) || !info.values.size) {
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = 'No values available';
+    metadataSelectionValueSelect.appendChild(placeholder);
+    metadataSelectionValueSelect.disabled = true;
+    metadataSelectionState.value = '';
+    metadataSelectionState.active = false;
+    updateMetadataSelectionControlsState();
+    return;
+  }
+  const entries = Array.from(info.values.entries())
+    .map(([value, count]) => ({ value, count }))
+    .sort((a, b) => {
+      if (b.count !== a.count) {
+        return b.count - a.count;
+      }
+      return a.value.localeCompare(b.value);
+    });
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = 'Select a value';
+  metadataSelectionValueSelect.appendChild(placeholder);
+  entries.forEach((entry) => {
+    const option = document.createElement('option');
+    option.value = entry.value;
+    option.textContent = `${entry.value} (${entry.count})`;
+    metadataSelectionValueSelect.appendChild(option);
+  });
+  const hasCurrent = entries.some((entry) => entry.value === metadataSelectionState.value);
+  if (!hasCurrent) {
+    metadataSelectionState.value = '';
+    metadataSelectionState.active = false;
+  }
+  metadataSelectionValueSelect.value = metadataSelectionState.value;
+  metadataSelectionValueSelect.disabled = false;
+  updateMetadataSelectionControlsState();
+}
+
+function refreshMetadataSelectionTraitOptions() {
+  if (!metadataSelectionTraitSelect) {
+    return;
+  }
+  const stats = ensureTraitStats(cachedPayload?.nodes || []);
+  const entries = [];
+  if (stats instanceof Map) {
+    stats.forEach((info, key) => {
+      if (!info || info.type !== 'categorical' || !(info.values instanceof Map) || !info.values.size) {
+        return;
+      }
+      if (key === '__label_prefix' || key === 'height') {
+        return;
+      }
+      if (shouldExcludeTraitOption(key)) {
+        return;
+      }
+      const allowLarge = isMetadataTraitKey(key);
+      if (!allowLarge && info.values.size > 400) {
+        return;
+      }
+      entries.push({ key, label: getTraitDisplayName(key), info });
+    });
+  }
+  entries.sort((a, b) => {
+    const metadataBias = (isMetadataTraitKey(b.key) ? 1 : 0) - (isMetadataTraitKey(a.key) ? 1 : 0);
+    if (metadataBias !== 0) {
+      return metadataBias;
+    }
+    return (b.info.count || 0) - (a.info.count || 0);
+  });
+
+  metadataSelectionTraitSelect.innerHTML = '';
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = entries.length ? 'Select a trait' : 'Upload metadata to unlock traits';
+  metadataSelectionTraitSelect.appendChild(placeholder);
+  entries.forEach((entry) => {
+    const option = document.createElement('option');
+    option.value = entry.key;
+    option.textContent = `${entry.label} (${entry.info.values.size})`;
+    metadataSelectionTraitSelect.appendChild(option);
+  });
+  const traitAvailable = entries.some((entry) => entry.key === metadataSelectionState.trait);
+  if (!traitAvailable) {
+    metadataSelectionState.trait = '';
+    metadataSelectionState.value = '';
+    metadataSelectionState.active = false;
+  }
+  metadataSelectionTraitSelect.value = metadataSelectionState.trait || '';
+  metadataSelectionTraitSelect.disabled = entries.length === 0;
+  populateMetadataSelectionValueOptions(metadataSelectionState.trait);
+  updateMetadataSelectionControlsState();
+}
+
+function deactivateMetadataSelection(options = {}) {
+  const { keepTrait = false, keepValue = false, silent = false } = options;
+  const wasActive = metadataSelectionState.active;
+  if (!keepTrait) {
+    metadataSelectionState.trait = '';
+  }
+  if (!keepValue) {
+    metadataSelectionState.value = '';
+  }
+  metadataSelectionState.active = false;
+  metadataSelectionState.appliedCount = 0;
+  if (!keepTrait && metadataSelectionTraitSelect) {
+    metadataSelectionTraitSelect.value = '';
+  }
+  populateMetadataSelectionValueOptions(metadataSelectionState.trait);
+  updateMetadataSelectionControlsState();
+  if (wasActive && !silent) {
+    updateMapSelection();
+    refreshMigrationLayer();
+    updateSelectionDetails();
+  }
+  return wasActive;
+}
+
+function collectBranchNodeIds(rootNode) {
+  const ids = new Set();
+  if (!rootNode) {
+    return ids;
+  }
+  const stack = [rootNode];
+  while (stack.length) {
+    const current = stack.pop();
+    if (!current) {
+      continue;
+    }
+    if (current.data && current.data.id) {
+      ids.add(current.data.id);
+    }
+    if (Array.isArray(current.children)) {
+      current.children.forEach((child) => stack.push(child));
+    }
+  }
+  return ids;
+}
+
+function getNodeCategoricalTraitValue(node, traitKey) {
+  if (!node || !traitKey) {
+    return null;
+  }
+  if (traitKey === '__label_prefix') {
+    return deriveLabelPrefix(node.label);
+  }
+  const traits = node.traits || {};
+  return extractCategoricalFromValue(traits[traitKey]);
+}
+
+function applyMetadataBranchSelection() {
+  if (!cachedPayload || !Array.isArray(cachedPayload.nodes) || !cachedPayload.nodes.length) {
+    setStatus('Load a tree before applying metadata selection.');
+    return;
+  }
+  const traitKey = metadataSelectionState.trait;
+  const targetValue = metadataSelectionState.value;
+  if (!traitKey || !targetValue) {
+    setStatus('Select a metadata trait and value to choose a branch.');
+    return;
+  }
+  const stats = ensureTraitStats(cachedPayload.nodes);
+  const traitInfo = stats instanceof Map ? stats.get(traitKey) : null;
+  if (!traitInfo || traitInfo.type !== 'categorical') {
+    setStatus('Only categorical traits can be used to select branches.');
+    return;
+  }
+  const nodeIndex = treeRenderState.nodeIndex instanceof Map ? treeRenderState.nodeIndex : null;
+  if (!nodeIndex || !nodeIndex.size) {
+    setStatus('Tree must be rendered before selecting a branch.');
+    return;
+  }
+  const matchedNodes = [];
+  cachedPayload.nodes.forEach((node) => {
+    if (!node || !node.id) {
+      return;
+    }
+    const normalized = getNodeCategoricalTraitValue(node, traitKey);
+    if (normalized === null || normalized === undefined) {
+      return;
+    }
+    if (`${normalized}` !== `${targetValue}`) {
+      return;
+    }
+    const hierarchyNode = nodeIndex.get(node.id);
+    if (hierarchyNode) {
+      matchedNodes.push(hierarchyNode);
+    }
+  });
+  if (!matchedNodes.length) {
+    metadataSelectionState.active = false;
+    updateMetadataSelectionControlsState();
+    setStatus(`No nodes matched the value “${targetValue}”.`);
+    return;
+  }
+
+  let branchRoot = matchedNodes[0];
+  for (let i = 1; i < matchedNodes.length; i += 1) {
+    branchRoot = findLowestCommonAncestor(branchRoot, matchedNodes[i]) || branchRoot;
+  }
+  if (!branchRoot) {
+    setStatus('Unable to determine a branch for the selected value.');
+    return;
+  }
+
+  const branchIds = collectBranchNodeIds(branchRoot);
+  if (!branchIds.size) {
+    setStatus('Branch selection produced no nodes.');
+    return;
+  }
+
+  selectionState.nodeIds.clear();
+  branchIds.forEach((id) => selectionState.nodeIds.add(id));
+  metadataSelectionState.active = true;
+  metadataSelectionState.appliedCount = branchIds.size;
+  applySelectionStyles();
+  updateMapSelection();
+  refreshMigrationLayer();
+  updateSelectionDetails();
+  updateMetadataSelectionControlsState();
+  const traitLabel = getTraitDisplayName(traitKey);
+  setStatus(`Selected ${branchIds.size} nodes for ${traitLabel}: ${targetValue}.`);
+}
+
 function setSidebarVisibility(hidden) {
   if (!workspace || !sidebar) {
     return;
@@ -2744,6 +3183,13 @@ function applySelectionStyles() {
     treeRenderState.branchSelection.classed('selected', (d) => selectionState.nodeIds.has(d.source.data.id)
       && selectionState.nodeIds.has(d.target.data.id));
   }
+}
+
+function releaseMetadataSelectionForManualChange() {
+  if (!metadataSelectionState.active) {
+    return;
+  }
+  deactivateMetadataSelection({ keepTrait: true, keepValue: false, silent: true });
 }
 
 function resetTreeView() {
@@ -2823,6 +3269,7 @@ function toggleNodeSelection(nodeId, additive = false) {
   if (!nodeId) {
     return;
   }
+  releaseMetadataSelectionForManualChange();
   if (!additive) {
     if (selectionState.nodeIds.size === 1 && selectionState.nodeIds.has(nodeId)) {
       selectionState.nodeIds.clear();
@@ -2842,7 +3289,11 @@ function toggleNodeSelection(nodeId, additive = false) {
   updateSelectionDetails();
 }
 
-function clearNodeSelection() {
+function clearNodeSelection(options = {}) {
+  const { skipMetadataReset = false } = options;
+  if (!skipMetadataReset) {
+    releaseMetadataSelectionForManualChange();
+  }
   if (!selectionState.nodeIds.size) {
     return;
   }
@@ -2886,6 +3337,7 @@ function handleTreeBrush(event) {
   if (!brushState.enabled || !treeRenderState.brush || !treeRenderState.brushLayer) {
     return;
   }
+  releaseMetadataSelectionForManualChange();
   if (!event.selection) {
     if (event.type === 'end' && event.sourceEvent) {
       brushState.selectedIds.clear();
@@ -3067,7 +3519,12 @@ function updateMapSelection() {
     if (!start || !end) {
       return;
     }
-    selectionLayerGroup.addLayer(L.polyline([start, end], {
+    const pathCoords = buildEdgePathCoordinates(start, end);
+    if (!pathCoords.length) {
+      return;
+    }
+    const latLngs = pathCoords.map((coord) => L.latLng(coord[0], coord[1]));
+    selectionLayerGroup.addLayer(L.polyline(latLngs, {
       color: highlightColor,
       weight: 3,
       opacity: 0.85,
@@ -3100,7 +3557,7 @@ function updateBaseMarkerVisibility() {
   const currentYear = applyFilter && Number.isFinite(animationState.currentYear)
     ? animationState.currentYear
     : null;
-  const brushActive = Boolean(brushState.enabled);
+  const restrictBySelection = Boolean(brushState.enabled) || Boolean(metadataSelectionState.active);
   const selectedIds = selectionState.nodeIds instanceof Set ? selectionState.nodeIds : new Set();
   const hasSelection = selectedIds.size > 0;
   const hideAncestorsByDefault = !applyFilter;
@@ -3115,7 +3572,7 @@ function updateBaseMarkerVisibility() {
     const style = { ...baseStyle };
     let visible = true;
 
-    if (brushActive) {
+    if (restrictBySelection) {
       if (!hasSelection || !selectedIds.has(id)) {
         visible = false;
       }
@@ -3176,7 +3633,7 @@ function updateBaseMarkerVisibility() {
     applyFilter,
     currentYear,
     appearanceById,
-    brushActive,
+    restrictBySelection,
     hasSelection,
     selectedIds,
     visibleNodeIds,
@@ -3191,19 +3648,19 @@ function updateEdgeVisibility(config) {
     applyFilter,
     currentYear,
     appearanceById,
-    brushActive,
+    restrictBySelection,
     hasSelection,
     selectedIds,
     visibleNodeIds,
   } = config;
   const cutoff = applyFilter && Number.isFinite(currentYear) ? currentYear : null;
-  const enforceNodeVisibility = brushActive || applyFilter || hasSelection;
+  const enforceNodeVisibility = restrictBySelection || applyFilter || hasSelection;
   mapRenderState.edgeLayers.forEach((entry) => {
     if (!entry || !entry.layer || !entry.baseStyle) {
       return;
     }
     let visible = true;
-    if (brushActive) {
+    if (restrictBySelection) {
       if (!hasSelection || !selectedIds.has(entry.parentId) || !selectedIds.has(entry.childId)) {
         visible = false;
       }
@@ -3322,14 +3779,17 @@ function showSelectionInfoView(viewKey, viewState) {
 
 function updateSelectionDetails() {
   if (!selectionInfoEl) {
+    updateAnimationDownloadAvailability();
     return;
   }
   const viewState = ensureSelectionInfoViews();
   if (!viewState) {
+    updateAnimationDownloadAvailability();
     return;
   }
   if (!selectionState.nodeIds.size || !cachedPayload) {
     showSelectionInfoView('placeholder', viewState);
+    updateAnimationDownloadAvailability();
     return;
   }
   if (selectionState.nodeIds.size === 1) {
@@ -3338,6 +3798,7 @@ function updateSelectionDetails() {
     if (!node) {
       viewState.single.textContent = 'Unable to load node details.';
       showSelectionInfoView('single', viewState);
+      updateAnimationDownloadAvailability();
       return;
     }
     const approxYear = animationState.referenceYear && Number.isFinite(node.time_before_present)
@@ -3346,6 +3807,7 @@ function updateSelectionDetails() {
     const infoHtml = buildNodePopup(node, approxYear);
     viewState.single.innerHTML = infoHtml || `<strong>${escapeHtml(node.label || node.id || 'node')}</strong>`;
     showSelectionInfoView('single', viewState);
+    updateAnimationDownloadAvailability();
     return;
   }
 
@@ -3369,6 +3831,7 @@ function updateSelectionDetails() {
     viewState.multiTotal.textContent = `Total nodes in tree: ${total}`;
   }
   showSelectionInfoView('multi', viewState);
+  updateAnimationDownloadAvailability();
 }
 
 function convertDateToYearFraction(date) {
@@ -3484,6 +3947,25 @@ function updateTimelineControlsAvailability() {
     pauseMigrationAnimation();
     timelineLabel.textContent = hasData ? 'Timeline unavailable' : 'No timeline';
   }
+  updateAnimationDownloadAvailability();
+}
+
+function updateAnimationDownloadAvailability() {
+  if (!downloadAnimationButton) {
+    return;
+  }
+  const hasSelection = selectionState.nodeIds instanceof Set && selectionState.nodeIds.size > 0;
+  const hasDomain = Boolean(animationState.domain)
+    && Number.isFinite(animationState?.domain?.min)
+    && Number.isFinite(animationState?.domain?.max)
+    && animationState.domain.min !== animationState.domain.max;
+  const hasData = (Array.isArray(animationState.events) && animationState.events.length > 0)
+    || (Array.isArray(animationState.nodeAppearances) && animationState.nodeAppearances.length > 0);
+  const canDownload = hasSelection && hasDomain && hasData && !animationExportState.busy;
+  downloadAnimationButton.disabled = !canDownload;
+  downloadAnimationButton.textContent = animationExportState.busy
+    ? 'Preparing…'
+    : 'Download animation';
 }
 
 function refreshMigrationLayer() {
@@ -3530,7 +4012,9 @@ function refreshMigrationLayer() {
     }
     const childNode = nodeLookup ? nodeLookup.get(event.childId) : null;
     const eventColor = childNode ? getNodeColor(childNode) : '#2563eb';
-    animationLayerGroup.addLayer(L.polyline([event.startCoord, event.endCoord], {
+    const pathCoords = buildEdgePathCoordinates(event.startCoord, event.endCoord, { segments: 30 });
+    const latLngs = pathCoords.map((coord) => L.latLng(coord[0], coord[1]));
+    animationLayerGroup.addLayer(L.polyline(latLngs, {
       color: eventColor,
       weight: 2.4,
       opacity: 0.7,
@@ -3542,7 +4026,9 @@ function refreshMigrationLayer() {
   });
 
   if (latestEvent) {
-    animationLayerGroup.addLayer(L.polyline([latestEvent.startCoord, latestEvent.endCoord], {
+    const pathCoords = buildEdgePathCoordinates(latestEvent.startCoord, latestEvent.endCoord, { segments: 30 });
+    const latLngs = pathCoords.map((coord) => L.latLng(coord[0], coord[1]));
+    animationLayerGroup.addLayer(L.polyline(latLngs, {
       color: latestEventColor || '#be123c',
       weight: 3.2,
       opacity: 0.85,
@@ -3692,6 +4178,162 @@ function toggleMigrationAnimation() {
   animationState.rafId = requestAnimationFrame(stepMigrationAnimation);
 }
 
+function getSupportedRecordingMimeType() {
+  if (typeof window === 'undefined' || typeof window.MediaRecorder === 'undefined') {
+    return null;
+  }
+  const candidates = [
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm',
+  ];
+  for (const type of candidates) {
+    if (typeof window.MediaRecorder.isTypeSupported === 'function') {
+      if (window.MediaRecorder.isTypeSupported(type)) {
+        return type;
+      }
+    } else {
+      return type;
+    }
+  }
+  return null;
+}
+
+async function exportSelectionAnimation() {
+  if (animationExportState.busy) {
+    return;
+  }
+  if (!leafletMap) {
+    setStatus('Map is not ready to export animation.');
+    return;
+  }
+  if (!cachedPayload) {
+    setStatus('Load a tree before exporting animation.');
+    return;
+  }
+  const selectedIds = getSelectedNodeIdsSnapshot();
+  if (!selectedIds || !selectedIds.size) {
+    setStatus('Select a branch before exporting animation.');
+    return;
+  }
+  if (!animationState.domain
+    || !Number.isFinite(animationState.domain.min)
+    || !Number.isFinite(animationState.domain.max)
+    || animationState.domain.min === animationState.domain.max) {
+    setStatus('Timeline data is unavailable for animation export.');
+    return;
+  }
+  const mimeType = getSupportedRecordingMimeType();
+  if (!mimeType) {
+    setStatus('This browser does not support MediaRecorder-based exports.');
+    return;
+  }
+  const mapSize = leafletMap.getSize();
+  if (!mapSize || !Number.isFinite(mapSize.x) || !Number.isFinite(mapSize.y) || mapSize.x <= 0 || mapSize.y <= 0) {
+    setStatus('Unable to determine map dimensions for animation.');
+    return;
+  }
+  const scale = getCanvasScaleFactor();
+  const width = Math.max(1, Math.round(mapSize.x * scale));
+  const height = Math.max(1, Math.round(mapSize.y * scale));
+  const captureCanvas = document.createElement('canvas');
+  captureCanvas.width = width;
+  captureCanvas.height = height;
+  const captureCtx = captureCanvas.getContext('2d');
+  if (!captureCtx || typeof captureCanvas.captureStream !== 'function') {
+    setStatus('Canvas recording is not supported in this browser.');
+    return;
+  }
+  const stream = captureCanvas.captureStream(20);
+  let recorder;
+  try {
+    recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 8_000_000 });
+  } catch (error) {
+    console.error(error);
+    setStatus('Unable to initialise the video recorder.');
+    return;
+  }
+  const chunks = [];
+  recorder.ondataavailable = (event) => {
+    if (event && event.data && event.data.size) {
+      chunks.push(event.data);
+    }
+  };
+  const stopped = new Promise((resolve, reject) => {
+    recorder.onstop = () => resolve();
+    recorder.onerror = (event) => reject(event?.error || new Error('Recording failed.'));
+  });
+
+  const resolvedPayload = resolveDownloadPayload(cachedPayload);
+  const payload = resolvedPayload.payload || cachedPayload;
+  const selectionSet = resolvedPayload.selectedIds || selectedIds;
+  if (!selectionSet || !selectionSet.size) {
+    setStatus('Unable to resolve selected nodes for animation export.');
+    return;
+  }
+
+  animationExportState.busy = true;
+  updateAnimationDownloadAvailability();
+  const originalYear = animationState.currentYear;
+  const originalFilter = animationState.useTimelineFilter;
+  pauseMigrationAnimation();
+  const frameRate = 14;
+  const durationSeconds = 8;
+  const totalFrames = Math.max(20, Math.round(frameRate * durationSeconds));
+  const minYear = animationState.domain.min;
+  const maxYear = animationState.domain.max;
+  recorder.start();
+  let recordingError = null;
+  try {
+    for (let frame = 0; frame <= totalFrames; frame += 1) {
+      const progress = frame / totalFrames;
+      const eased = 0.5 - (Math.cos(Math.PI * progress) / 2);
+      animationState.useTimelineFilter = true;
+      animationState.currentYear = minYear + (maxYear - minYear) * eased;
+      const frameCanvas = await renderMapCanvas(payload, selectionSet);
+      captureCtx.clearRect(0, 0, width, height);
+      captureCtx.drawImage(frameCanvas, 0, 0, width, height);
+      await waitMs(1000 / frameRate);
+    }
+  } catch (error) {
+    recordingError = error;
+  } finally {
+    try {
+      recorder.stop();
+    } catch (stopError) {
+      if (!recordingError) {
+        recordingError = stopError;
+      }
+    }
+    try {
+      await stopped;
+    } catch (waitError) {
+      if (!recordingError) {
+        recordingError = waitError;
+      }
+    }
+    animationState.currentYear = originalYear;
+    animationState.useTimelineFilter = originalFilter;
+    refreshMigrationLayer();
+    animationExportState.busy = false;
+    updateAnimationDownloadAvailability();
+  }
+
+  if (recordingError) {
+    console.error(recordingError);
+    setStatus(`Animation export failed: ${recordingError.message || recordingError}`);
+    return;
+  }
+
+  if (!chunks.length) {
+    setStatus('Recorder did not produce any frames.');
+    return;
+  }
+  const blob = new Blob(chunks, { type: mimeType });
+  downloadBlob(blob, 'branch-animation.webm');
+  setStatus('Downloaded branch animation (WebM).');
+}
+
 function stringifyValue(value) {
   if (typeof value === 'number') {
     return Number.isInteger(value) ? value.toString() : value.toFixed(3);
@@ -3809,6 +4451,12 @@ async function render(forceFetch = true, filename = null) {
       traitStatsCache = null;
       controlsInitialized = false;
       pauseMigrationAnimation();
+      selectionState.nodeIds.clear();
+      brushState.selectedIds.clear();
+      metadataSelectionState.trait = '';
+      metadataSelectionState.value = '';
+      metadataSelectionState.active = false;
+      metadataSelectionState.appliedCount = 0;
       if (metadataState.records.size) {
         const result = applyMetadataToNodes(cachedPayload);
         metadataState.appliedColumns = result.columns;
@@ -3842,6 +4490,9 @@ async function render(forceFetch = true, filename = null) {
       }
       if (brushToggleCheckbox) {
         brushToggleCheckbox.checked = brushState.enabled;
+      }
+      if (mapPathStyleSelect) {
+        mapPathStyleSelect.value = mapPathStyleState.mode;
       }
       controlsInitialized = true;
     }
@@ -4668,6 +5319,55 @@ if (metadataButton) {
   });
 }
 
+if (metadataSelectionTraitSelect) {
+  metadataSelectionTraitSelect.addEventListener('change', (event) => {
+    const nextTrait = (event.target && typeof event.target.value === 'string') ? event.target.value : '';
+    if (metadataSelectionState.trait !== nextTrait) {
+      metadataSelectionState.trait = nextTrait;
+      metadataSelectionState.value = '';
+      metadataSelectionState.active = false;
+    }
+    populateMetadataSelectionValueOptions(metadataSelectionState.trait);
+    updateMetadataSelectionControlsState();
+  });
+}
+
+if (metadataSelectionValueSelect) {
+  metadataSelectionValueSelect.addEventListener('change', (event) => {
+    const nextValue = (event.target && typeof event.target.value === 'string') ? event.target.value : '';
+    metadataSelectionState.value = nextValue;
+    metadataSelectionState.active = false;
+    updateMetadataSelectionControlsState();
+  });
+}
+
+if (metadataSelectionApplyButton) {
+  metadataSelectionApplyButton.addEventListener('click', () => {
+    applyMetadataBranchSelection();
+  });
+}
+
+if (metadataSelectionClearButton) {
+  metadataSelectionClearButton.addEventListener('click', () => {
+    const hadState = metadataSelectionState.active
+      || Boolean(metadataSelectionState.trait)
+      || Boolean(metadataSelectionState.value);
+    metadataSelectionState.trait = '';
+    metadataSelectionState.value = '';
+    metadataSelectionState.active = false;
+    metadataSelectionState.appliedCount = 0;
+    if (metadataSelectionTraitSelect) {
+      metadataSelectionTraitSelect.value = '';
+    }
+    populateMetadataSelectionValueOptions('');
+    updateMetadataSelectionControlsState();
+    clearNodeSelection({ skipMetadataReset: true });
+    if (hadState) {
+      setStatus('Metadata branch filter cleared.');
+    }
+  });
+}
+
 if (runDiscreteAnalysisButton) {
   runDiscreteAnalysisButton.addEventListener('click', () => {
     runDiscreteAnalysis();
@@ -4854,6 +5554,18 @@ if (applyMapLinkButton) {
       return;
     }
     try {
+      if (isMapLibreEngine()) {
+        if (!window.MAPLEMapLibreBridge || typeof window.MAPLEMapLibreBridge.setBaseTileUrl !== 'function') {
+          throw new Error('MapLibre bridge is not available.');
+        }
+        window.MAPLEMapLibreBridge.setBaseTileUrl(rawUrl).then(() => {
+          setMapStatus('Custom map link applied (MapLibre).');
+        }).catch((error) => {
+          console.error(error);
+          setMapStatus(`Failed to apply map link (MapLibre): ${error.message}`, true);
+        });
+        return;
+      }
       const config = applyBaseMap({ name: 'Custom link', tileUrl: rawUrl });
       setMapStatus(`Custom map link applied${config.name ? ` (${config.name})` : ''}.`);
     } catch (error) {
@@ -4866,16 +5578,50 @@ if (applyMapLinkButton) {
 if (resetMapButton) {
   resetMapButton.addEventListener('click', () => {
     try {
-      const config = applyBaseMap(defaultMapConfig);
-      setMapStatus(`Reverted to default map${config.name ? ` (${config.name})` : ''}.`);
+      if (isMapLibreEngine()) {
+        if (!window.MAPLEMapLibreBridge || typeof window.MAPLEMapLibreBridge.setBaseTileUrl !== 'function') {
+          throw new Error('MapLibre bridge is not available.');
+        }
+        window.MAPLEMapLibreBridge.setBaseTileUrl(defaultMapConfig.tileUrl).then(() => {
+          setMapStatus('Reverted to default map (MapLibre).');
+        }).catch((error) => {
+          console.error(error);
+          setMapStatus(`Failed to reset map (MapLibre): ${error.message}`, true);
+        });
+      } else {
+        const config = applyBaseMap(defaultMapConfig);
+        setMapStatus(`Reverted to default map${config.name ? ` (${config.name})` : ''}.`);
+        resetMapViewport();
+      }
       if (mapTileUrlInput) {
         mapTileUrlInput.value = '';
       }
-      resetMapViewport();
     } catch (error) {
       console.error(error);
       setMapStatus(`Failed to reset map: ${error.message}`, true);
     }
+  });
+}
+
+if (mapEngineSelect) {
+  mapEngineSelect.addEventListener('change', (event) => {
+    const next = (event.target && typeof event.target.value === 'string') ? event.target.value : 'leaflet';
+    setMapEngine(next, { reload: true });
+  });
+}
+
+if (mapPathStyleSelect) {
+  mapPathStyleSelect.addEventListener('change', (event) => {
+    const selected = (event.target && typeof event.target.value === 'string') ? event.target.value : 'straight';
+    const normalized = selected === 'curve' ? 'curve' : 'straight';
+    if (mapPathStyleState.mode === normalized) {
+      return;
+    }
+    mapPathStyleState.mode = normalized;
+    if (cachedPayload) {
+      renderMap(cachedPayload);
+    }
+    refreshMigrationLayer();
   });
 }
 
@@ -4904,6 +5650,12 @@ if (playMigrationButton) {
   });
 }
 
+if (downloadAnimationButton) {
+  downloadAnimationButton.addEventListener('click', () => {
+    exportSelectionAnimation();
+  });
+}
+
 if (toggleSidebarBtn && workspace && sidebar) {
   toggleSidebarBtn.addEventListener('click', () => {
     const willHide = !workspace.classList.contains('sidebar-collapsed');
@@ -4929,6 +5681,7 @@ resetDiscretePanel();
 updateDiscreteControlsAvailability();
 
 document.addEventListener('DOMContentLoaded', () => {
+  setMapEngine(resolveInitialMapEngine());
   render();
 });
 

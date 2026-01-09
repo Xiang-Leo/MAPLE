@@ -19,3 +19,4 @@ pkgbuild --install-location "/Applications" --component "$APP_PATH" "$OUT_PKG"
 
 echo ""
 echo "Created: $OUT_PKG"
+
