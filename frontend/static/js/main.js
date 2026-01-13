@@ -3950,6 +3950,75 @@ function updateTimelineControlsAvailability() {
   updateAnimationDownloadAvailability();
 }
 
+function computeTimelineHighlightWindow() {
+  if (!animationState.domain
+    || !Number.isFinite(animationState.domain.min)
+    || !Number.isFinite(animationState.domain.max)) {
+    return 0.3;
+  }
+  const span = animationState.domain.max - animationState.domain.min;
+  if (!Number.isFinite(span) || span <= 0) {
+    return 0.3;
+  }
+  return Math.max(span / 180, 0.2);
+}
+
+function updateTreeTimelineHighlights(options = {}) {
+  const nodeSelection = treeRenderState.nodeGroups;
+  if (!nodeSelection || typeof nodeSelection.classed !== 'function') {
+    return;
+  }
+  const appearedNodes = Array.isArray(animationState.nodeAppearances)
+    ? animationState.nodeAppearances
+    : [];
+  const { cutoff = null, latestEvent = null, restrictToSelection = false } = options;
+  if (!Number.isFinite(cutoff) || !appearedNodes.length) {
+    nodeSelection
+      .classed('timeline-visible', false)
+      .classed('timeline-active', false);
+    return;
+  }
+  const highlightWindow = computeTimelineHighlightWindow();
+  const visibleIds = new Set();
+  const activeIds = new Set();
+  const selectionFilter = restrictToSelection
+    && selectionState.nodeIds instanceof Set
+    && selectionState.nodeIds.size > 0
+    ? selectionState.nodeIds
+    : null;
+
+  appearedNodes.forEach((appearance) => {
+    const year = appearance.year;
+    if (!Number.isFinite(year) || year > cutoff) {
+      return;
+    }
+    if (selectionFilter && !selectionFilter.has(appearance.id)) {
+      return;
+    }
+    visibleIds.add(appearance.id);
+    if (year >= cutoff - highlightWindow) {
+      activeIds.add(appearance.id);
+    }
+  });
+
+  if (latestEvent && typeof latestEvent === 'object') {
+    [latestEvent.childId, latestEvent.parentId].forEach((id) => {
+      if (!id) {
+        return;
+      }
+      if (selectionFilter && !selectionFilter.has(id)) {
+        return;
+      }
+      visibleIds.add(id);
+      activeIds.add(id);
+    });
+  }
+
+  nodeSelection
+    .classed('timeline-visible', (d) => visibleIds.has(d.data.id))
+    .classed('timeline-active', (d) => activeIds.has(d.data.id));
+}
+
 function updateAnimationDownloadAvailability() {
   if (!downloadAnimationButton) {
     return;
@@ -3969,26 +4038,38 @@ function updateAnimationDownloadAvailability() {
 }
 
 function refreshMigrationLayer() {
-  if (timelineSlider && animationState.domain && Number.isFinite(animationState.currentYear)) {
+  const hasTimeline = animationState.domain && Number.isFinite(animationState.currentYear);
+  if (timelineSlider && hasTimeline) {
     const sliderYear = Math.max(animationState.domain.min, Math.min(animationState.currentYear, animationState.domain.max));
     timelineSlider.value = sliderYear.toFixed(4);
   }
   updateTimelineLabel();
   updateBaseMarkerVisibility();
-  if (!animationLayerGroup || !animationState.domain || !Number.isFinite(animationState.currentYear)) {
+  if (!hasTimeline) {
+    if (animationLayerGroup) {
+      animationLayerGroup.clearLayers();
+    }
+    updateTreeTimelineHighlights({ cutoff: null });
     return;
   }
-  animationLayerGroup.clearLayers();
+
   const cutoff = animationState.currentYear;
   const selected = selectionState.nodeIds;
   const filterBySelection = selected && selected.size > 0;
   const nodeLookup = mapRenderState.nodeById instanceof Map ? mapRenderState.nodeById : null;
+
+  if (animationLayerGroup) {
+    animationLayerGroup.clearLayers();
+  }
 
   animationState.nodeAppearances.forEach((appearance) => {
     if (appearance.year > cutoff) {
       return;
     }
     if (filterBySelection && !selected.has(appearance.id)) {
+      return;
+    }
+    if (!animationLayerGroup) {
       return;
     }
     const appearanceColor = appearance.node ? getNodeColor(appearance.node) : '#0f172a';
@@ -4012,20 +4093,22 @@ function refreshMigrationLayer() {
     }
     const childNode = nodeLookup ? nodeLookup.get(event.childId) : null;
     const eventColor = childNode ? getNodeColor(childNode) : '#2563eb';
-    const pathCoords = buildEdgePathCoordinates(event.startCoord, event.endCoord, { segments: 30 });
-    const latLngs = pathCoords.map((coord) => L.latLng(coord[0], coord[1]));
-    animationLayerGroup.addLayer(L.polyline(latLngs, {
-      color: eventColor,
-      weight: 2.4,
-      opacity: 0.7,
-    }));
+    if (animationLayerGroup) {
+      const pathCoords = buildEdgePathCoordinates(event.startCoord, event.endCoord, { segments: 30 });
+      const latLngs = pathCoords.map((coord) => L.latLng(coord[0], coord[1]));
+      animationLayerGroup.addLayer(L.polyline(latLngs, {
+        color: eventColor,
+        weight: 2.4,
+        opacity: 0.7,
+      }));
+    }
     if (!latestEvent || event.endYear > latestEvent.endYear) {
       latestEvent = event;
       latestEventColor = eventColor;
     }
   });
 
-  if (latestEvent) {
+  if (animationLayerGroup && latestEvent) {
     const pathCoords = buildEdgePathCoordinates(latestEvent.startCoord, latestEvent.endCoord, { segments: 30 });
     const latLngs = pathCoords.map((coord) => L.latLng(coord[0], coord[1]));
     animationLayerGroup.addLayer(L.polyline(latLngs, {
@@ -4034,6 +4117,8 @@ function refreshMigrationLayer() {
       opacity: 0.85,
     }));
   }
+
+  updateTreeTimelineHighlights({ cutoff, latestEvent, restrictToSelection: filterBySelection });
 }
 
 function prepareMigrationEvents(payload) {
