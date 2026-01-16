@@ -41,6 +41,38 @@ const selectionInfoViewState = {
   multiTotal: null,
   currentView: null,
 };
+const propagationLogInput = document.getElementById('propagation-log-file');
+const propagationTreesInput = document.getElementById('propagation-trees-file');
+const propagationCladeIdInput = document.getElementById('propagation-clade-id');
+const propagationCladeLabelInput = document.getElementById('propagation-clade-label');
+const propagationUseSelectionButton = document.getElementById('propagation-use-selection');
+const propagationTopKInput = document.getElementById('propagation-top-k');
+const propagationPosteriorInput = document.getElementById('propagation-posterior-limit');
+const runPropagationAnalysisButton = document.getElementById('run-propagation-analysis');
+const propagationStatusEl = document.getElementById('propagation-status');
+const propagationSummaryEl = document.getElementById('propagation-summary');
+const propagationPathsTable = document.getElementById('propagation-paths-table');
+const downloadPropagationJsonLink = document.getElementById('download-propagation-json');
+const downloadPropagationTxtLink = document.getElementById('download-propagation-text');
+const downloadPropagationGeojsonLink = document.getElementById('download-propagation-geojson');
+const downloadPropagationMapLink = document.getElementById('download-propagation-map');
+const downloadPropagationMapSvgLink = document.getElementById('download-propagation-map-svg');
+const downloadPropagationMapPdfLink = document.getElementById('download-propagation-map-pdf');
+const propagationFocusText = document.getElementById('propagation-focus-text');
+const propagationPosteriorText = document.getElementById('propagation-posterior-text');
+const propagationTimelineText = document.getElementById('propagation-timeline-text');
+const propagationLlmBaseInput = document.getElementById('propagation-llm-base');
+const propagationLlmKeyInput = document.getElementById('propagation-llm-key');
+const propagationGenerateLlmButton = document.getElementById('propagation-generate-llm');
+const propagationLlmTextarea = document.getElementById('propagation-llm-json');
+const propagationLlmOutputEl = document.getElementById('propagation-llm-output');
+const propagationLlmLogEl = document.getElementById('propagation-llm-log');
+const propagationCopyPayloadButton = document.getElementById('propagation-copy-payload');
+const propagationCopySummaryButton = document.getElementById('propagation-copy-summary');
+const propagationCopyPromptButton = document.getElementById('propagation-copy-prompt');
+const propagationGenerateLlmButtonDefaultText = propagationGenerateLlmButton
+  ? propagationGenerateLlmButton.textContent
+  : 'Generate summary with my API';
 const supportFileInput = document.getElementById('support-file');
 const pathTopKInput = document.getElementById('path-top-k');
 const runDiscreteAnalysisButton = document.getElementById('run-discrete-analysis');
@@ -70,6 +102,7 @@ const treePanelElement = document.getElementById('tree-panel-wrapper') || docume
 const mapPanelElement = document.getElementById('map-panel');
 const rootPosteriorBody = rootPosteriorTable ? rootPosteriorTable.querySelector('tbody') : null;
 const pathwaysBody = pathwaysTable ? pathwaysTable.querySelector('tbody') : null;
+const propagationPathsBody = propagationPathsTable ? propagationPathsTable.querySelector('tbody') : null;
 const comparisonFilesInput = document.getElementById('comparison-files');
 const comparisonUploadBtn = document.getElementById('comparison-upload-btn');
 const comparisonManualFilenameInput = document.getElementById('comparison-manual-filename');
@@ -90,6 +123,7 @@ let leafletMap;
 let geoLayerGroup;
 let animationLayerGroup;
 let selectionLayerGroup;
+let propagationLayerGroup;
 let nodeCoordinateCache = new Map();
 let baseTileLayer = null;
 
@@ -448,6 +482,7 @@ const animationExportState = {
 
 const selectionState = {
   nodeIds: new Set(),
+  anchorId: null,
 };
 
 const metadataSelectionState = {
@@ -476,6 +511,7 @@ const treeRenderState = {
   nodeIndex: new Map(),
   nodeGroups: null,
   leafCircles: null,
+  internalCircles: null,
   leafLabels: null,
   branchSelection: null,
   brush: null,
@@ -504,6 +540,15 @@ const discreteState = {
   analysisId: null,
   exports: {},
   topK: 10,
+};
+
+const PROPAGATION_DEFAULT_PROMPT = 'You are an evolutionary dynamics assistant. Use the JSON payload to describe transmission in two parts: first summarise local (same-continent) spread, then summarise export (cross-continent) routes. Mention high-confidence origins, destinations, and timing where available. Close with up to three bullet points highlighting notable flows or uncertainties.';
+
+const propagationState = {
+  result: null,
+  exports: {},
+  prompt: PROPAGATION_DEFAULT_PROMPT,
+  payload: {},
 };
 
 let comparisonItemCounter = 0;
@@ -643,6 +688,11 @@ function applyTreeZoomStyles(transform = null) {
   if (treeRenderState.leafCircles) {
     const radius = Math.max(1.5, vizState.nodeRadius / scale);
     treeRenderState.leafCircles.attr('r', radius);
+  }
+
+  if (treeRenderState.internalCircles) {
+    const radius = Math.max(1.2, (vizState.nodeRadius - 2) / scale);
+    treeRenderState.internalCircles.attr('r', radius);
   }
 
   if (treeRenderState.leafLabels) {
@@ -1178,8 +1228,8 @@ function resolveValueInfo(value) {
     return null;
   }
   if (Array.isArray(value)) {
-    for (const item of value) {
-      const resolved = resolveValueInfo(item);
+    for (let idx = value.length - 1; idx >= 0; idx -= 1) {
+      const resolved = resolveValueInfo(value[idx]);
       if (resolved) {
         return resolved;
       }
@@ -1221,7 +1271,17 @@ function extractNumericValue(value) {
 function extractCategoricalValue(value) {
   if (typeof value === 'string') {
     const trimmed = value.trim();
-    return trimmed || null;
+    if (!trimmed) {
+      return null;
+    }
+    const hierarchySegments = trimmed
+      .split(/(?:->|→|>|\|)/)
+      .map((segment) => segment.trim())
+      .filter(Boolean);
+    if (hierarchySegments.length > 1) {
+      return hierarchySegments[hierarchySegments.length - 1];
+    }
+    return trimmed;
   }
   if (typeof value === 'boolean') {
     return value ? 'true' : 'false';
@@ -1276,8 +1336,8 @@ function extractNumericFromValue(value) {
 
 function extractCategoricalFromValue(value) {
   if (Array.isArray(value)) {
-    for (const item of value) {
-      const resolved = extractCategoricalFromValue(item);
+    for (let idx = value.length - 1; idx >= 0; idx -= 1) {
+      const resolved = extractCategoricalFromValue(value[idx]);
       if (resolved) {
         return resolved;
       }
@@ -1318,6 +1378,59 @@ function formatDateLabel(date) {
   const month = `${date.getMonth() + 1}`.padStart(2, '0');
   const day = `${date.getDate()}`.padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+function decimalYearToDate(value) {
+  if (!Number.isFinite(value)) {
+    return null;
+  }
+  const year = Math.trunc(value);
+  const remainder = value - year;
+  const date = new Date(Date.UTC(year, 0, 1));
+  if (Number.isFinite(remainder)) {
+    const offsetDays = Math.round(remainder * 365.25);
+    date.setUTCDate(date.getUTCDate() + offsetDays);
+  }
+  return date;
+}
+
+function propagationUsesCalendarDates() {
+  return Number.isFinite(propagationState.result?.reference_year);
+}
+
+function formatPropagationDate(value) {
+  const date = decimalYearToDate(value);
+  if (!date) {
+    return null;
+  }
+  return formatDateLabel(date);
+}
+
+function formatPropagationTimeValue(value) {
+  if (value === null || value === undefined || Number.isNaN(value)) {
+    return '–';
+  }
+  if (propagationUsesCalendarDates()) {
+    const label = formatPropagationDate(Number(value));
+    if (label) {
+      return label;
+    }
+    return formatNumber(value, 1);
+  }
+  return `${formatNumber(value, 1)} yrs BP`;
+}
+
+function formatPropagationTiming(median, low, high) {
+  const medianText = formatPropagationTimeValue(median);
+  if (medianText === '–') {
+    return '–';
+  }
+  if (!Number.isFinite(low) || !Number.isFinite(high)) {
+    return medianText;
+  }
+  const lowText = formatPropagationTimeValue(low);
+  const highText = formatPropagationTimeValue(high);
+  return `${medianText} (${lowText} – ${highText})`;
 }
 
 function parseDateInput(value) {
@@ -1538,10 +1651,7 @@ function renderTree(payload) {
     .data(descendants)
     .join('g')
     .attr('data-node-id', (d) => (d?.data?.id ? d.data.id : null))
-    .attr('transform', (d) => `translate(${d.y},${d.x})`);
-
-  const nodeRadius = vizState.nodeRadius;
-  const leafNodes = nodeGroup.filter((d) => !d.children)
+    .attr('transform', (d) => `translate(${d.y},${d.x})`)
     .classed('tree-node', true)
     .style('cursor', 'pointer')
     .on('click', (event, d) => {
@@ -1549,12 +1659,23 @@ function renderTree(payload) {
       toggleNodeSelection(d.data.id, event.shiftKey || event.metaKey || event.ctrlKey);
     });
 
+  const nodeRadius = vizState.nodeRadius;
+  const leafNodes = nodeGroup.filter((d) => !d.children);
+  const internalNodes = nodeGroup.filter((d) => d.children && d.children.length > 0);
+
   const leafCircles = leafNodes.append('circle')
     .attr('r', nodeRadius)
     .attr('fill', (d) => colorConfig.getColor(d.data))
     .attr('stroke', '#0f172a')
     .attr('stroke-width', 0.6)
     .attr('opacity', 0.98);
+
+  const internalCircles = internalNodes.append('circle')
+    .attr('r', Math.max(2, nodeRadius - 2))
+    .attr('fill', '#ffffff')
+    .attr('stroke', '#0f172a')
+    .attr('stroke-width', 0.8)
+    .attr('opacity', 0.9);
 
   let leafLabels = null;
   if (vizState.showLabels) {
@@ -1569,8 +1690,9 @@ function renderTree(payload) {
   }
 
   treeRenderState.nodes = root.descendants();
-  treeRenderState.nodeGroups = leafNodes;
+  treeRenderState.nodeGroups = nodeGroup;
   treeRenderState.leafCircles = leafCircles;
+  treeRenderState.internalCircles = internalCircles;
   treeRenderState.leafLabels = leafLabels;
   treeRenderState.branchSelection = branchSelection;
 
@@ -1757,6 +1879,7 @@ function ensureMap() {
     geoLayerGroup = L.layerGroup().addTo(leafletMap);
     animationLayerGroup = L.layerGroup().addTo(leafletMap);
     selectionLayerGroup = L.layerGroup().addTo(leafletMap);
+    propagationLayerGroup = L.layerGroup().addTo(leafletMap);
     return leafletMap;
   }
 
@@ -1782,24 +1905,43 @@ function ensureMap() {
   } else {
     selectionLayerGroup.addTo(leafletMap);
   }
+  if (!propagationLayerGroup) {
+    propagationLayerGroup = L.layerGroup().addTo(leafletMap);
+  } else {
+    propagationLayerGroup.addTo(leafletMap);
+  }
 
   return leafletMap;
 }
 
+function parseCoordinateValue(value) {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === 'string') {
+    const parsed = Number.parseFloat(value.trim());
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 function extractCoordinates(node) {
+  const traits = node?.traits || {};
   const latKeys = ['location_lat', 'latitude', 'lat', 'location1'];
   const lonKeys = ['location_lon', 'longitude', 'lon', 'long', 'location2'];
   let lat;
   let lon;
   for (const key of latKeys) {
-    if (key in node.traits && typeof node.traits[key] === 'number') {
-      lat = node.traits[key];
+    const parsed = parseCoordinateValue(traits[key]);
+    if (parsed !== null) {
+      lat = parsed;
       break;
     }
   }
   for (const key of lonKeys) {
-    if (key in node.traits && typeof node.traits[key] === 'number') {
-      lon = node.traits[key];
+    const parsed = parseCoordinateValue(traits[key]);
+    if (parsed !== null) {
+      lon = parsed;
       break;
     }
   }
@@ -2037,6 +2179,9 @@ function renderMap(payload) {
   updateTimelineControlsAvailability();
   updateMapSelection();
   updateBaseMarkerVisibility();
+  if (propagationState?.result) {
+    renderPropagationMap(propagationState.result);
+  }
 }
 
 function renderTraits(payload) {
@@ -3132,6 +3277,7 @@ function applyMetadataBranchSelection() {
 
   selectionState.nodeIds.clear();
   branchIds.forEach((id) => selectionState.nodeIds.add(id));
+  selectionState.anchorId = branchRoot?.data?.id || null;
   metadataSelectionState.active = true;
   metadataSelectionState.appliedCount = branchIds.size;
   applySelectionStyles();
@@ -3270,18 +3416,25 @@ function toggleNodeSelection(nodeId, additive = false) {
     return;
   }
   releaseMetadataSelectionForManualChange();
+  const nodeIndex = treeRenderState.nodeIndex instanceof Map ? treeRenderState.nodeIndex : null;
+  const hierarchyNode = nodeIndex ? nodeIndex.get(nodeId) : null;
+  const branchIds = hierarchyNode ? collectBranchNodeIds(hierarchyNode) : new Set([nodeId]);
+  const idsToToggle = Array.from(branchIds);
+  const alreadySelected = idsToToggle.every((id) => selectionState.nodeIds.has(id));
+
   if (!additive) {
-    if (selectionState.nodeIds.size === 1 && selectionState.nodeIds.has(nodeId)) {
-      selectionState.nodeIds.clear();
-    } else {
-      selectionState.nodeIds.clear();
-      selectionState.nodeIds.add(nodeId);
-    }
+    selectionState.nodeIds.clear();
+    idsToToggle.forEach((id) => selectionState.nodeIds.add(id));
+    selectionState.anchorId = nodeId;
     brushState.selectedIds.clear();
-  } else if (selectionState.nodeIds.has(nodeId)) {
-    selectionState.nodeIds.delete(nodeId);
+  } else if (alreadySelected) {
+    idsToToggle.forEach((id) => selectionState.nodeIds.delete(id));
+    if (!selectionState.nodeIds.size) {
+      selectionState.anchorId = null;
+    }
   } else {
-    selectionState.nodeIds.add(nodeId);
+    idsToToggle.forEach((id) => selectionState.nodeIds.add(id));
+    selectionState.anchorId = nodeId;
   }
   applySelectionStyles();
   updateMapSelection();
@@ -3298,6 +3451,7 @@ function clearNodeSelection(options = {}) {
     return;
   }
   selectionState.nodeIds.clear();
+  selectionState.anchorId = null;
   brushState.selectedIds.clear();
   applySelectionStyles();
   updateMapSelection();
@@ -3342,6 +3496,7 @@ function handleTreeBrush(event) {
     if (event.type === 'end' && event.sourceEvent) {
       brushState.selectedIds.clear();
       selectionState.nodeIds.clear();
+      selectionState.anchorId = null;
       applySelectionStyles();
       updateMapSelection();
       refreshMigrationLayer();
@@ -3374,6 +3529,7 @@ function handleTreeBrush(event) {
   const filteredIds = restrictSelectionToBranch(selectedIds);
   brushState.selectedIds = filteredIds;
   selectionState.nodeIds.clear();
+  selectionState.anchorId = null;
   filteredIds.forEach((id) => selectionState.nodeIds.add(id));
   applySelectionStyles();
   updateMapSelection();
@@ -4549,6 +4705,7 @@ async function render(forceFetch = true, filename = null) {
         metadataState.appliedColumns = [];
       }
       resetDiscretePanel();
+      resetPropagationPanel();
     }
 
     if (!controlsInitialized || needFetch) {
@@ -4745,7 +4902,8 @@ function populateRootPosterior(entries) {
   entries.forEach((entry, index) => {
     const row = document.createElement('tr');
     const rankCell = document.createElement('td');
-    rankCell.textContent = `${index + 1}`;
+    const rankValue = entry && entry.rank !== undefined ? Number(entry.rank) : NaN;
+    rankCell.textContent = `${Number.isFinite(rankValue) ? rankValue : index + 1}`;
     const locationCell = document.createElement('td');
     locationCell.textContent = entry.location;
     const probCell = document.createElement('td');
@@ -5304,6 +5462,515 @@ function updateDiscreteControlsAvailability() {
   }
 }
 
+function supportColorScale(value = 0) {
+  const palette = ['#94a3b8', '#0ea5e9', '#2563eb', '#7c3aed', '#be123c'];
+  const clamped = Math.min(Math.max(Number(value) || 0, 0), 1);
+  const index = Math.min(palette.length - 1, Math.round(clamped * (palette.length - 1)));
+  return palette[index];
+}
+
+function setPropagationStatus(message, isError = false) {
+  if (!propagationStatusEl) {
+    return;
+  }
+  propagationStatusEl.textContent = message || '';
+  propagationStatusEl.style.color = isError ? '#b91c1c' : '#1b4965';
+}
+
+function setPropagationLlmButtonState(isLoading) {
+  if (!propagationGenerateLlmButton) {
+    return;
+  }
+  if (isLoading) {
+    propagationGenerateLlmButton.disabled = true;
+    propagationGenerateLlmButton.textContent = 'Generating…';
+  } else {
+    propagationGenerateLlmButton.disabled = false;
+    propagationGenerateLlmButton.textContent = propagationGenerateLlmButtonDefaultText;
+  }
+}
+
+function appendPropagationLlmLog(message, variant = 'info') {
+  if (!propagationLlmLogEl) {
+    return;
+  }
+  const entry = document.createElement('div');
+  const normalized = typeof variant === 'string' && variant.trim().length > 0 ? variant.trim() : 'info';
+  entry.className = `llm-log-entry ${normalized}`;
+  entry.textContent = message;
+  propagationLlmLogEl.appendChild(entry);
+  propagationLlmLogEl.scrollTop = propagationLlmLogEl.scrollHeight;
+}
+
+function resetPropagationLlmLog(message = 'Configure your API endpoint and click “Generate summary with my API”.') {
+  if (!propagationLlmLogEl) {
+    return;
+  }
+  propagationLlmLogEl.innerHTML = '';
+  if (message) {
+    appendPropagationLlmLog(message, 'muted');
+  }
+}
+
+function setPropagationLlmResultText(text) {
+  if (propagationLlmOutputEl) {
+    propagationLlmOutputEl.textContent = text || 'LLM output will be displayed here after you run a request.';
+  }
+}
+
+function resetPropagationPanel() {
+  propagationState.result = null;
+  propagationState.exports = {};
+  propagationState.prompt = PROPAGATION_DEFAULT_PROMPT;
+  propagationState.payload = {};
+  populatePropagationPaths([]);
+  renderPropagationSummary('Upload BEAST outputs to generate a propagation narrative.');
+  updatePropagationDownloadLinks();
+  clearPropagationLayer();
+  setPropagationStatus('');
+  updatePropagationContext(null);
+  updatePropagationPayloadDisplay();
+  resetPropagationLlmLog();
+  setPropagationLlmButtonState(false);
+}
+
+function updatePropagationDownloadLinks() {
+  const mapping = [
+    [downloadPropagationJsonLink, propagationState.exports?.paths_json, 'paths.json'],
+    [downloadPropagationTxtLink, propagationState.exports?.paths_txt, 'paths.txt'],
+    [downloadPropagationGeojsonLink, propagationState.exports?.map_geojson, 'map.geojson'],
+    [downloadPropagationMapLink, propagationState.exports?.map_png, 'map.png'],
+    [downloadPropagationMapSvgLink, propagationState.exports?.map_svg, 'map.svg'],
+    [downloadPropagationMapPdfLink, propagationState.exports?.map_pdf, 'map.pdf'],
+  ];
+  mapping.forEach(([link, href, filename]) => {
+    if (!link) {
+      return;
+    }
+    if (href) {
+      link.href = href;
+      link.classList.remove('is-disabled');
+      link.setAttribute('download', filename);
+    } else {
+      link.href = '#';
+      link.classList.add('is-disabled');
+    }
+  });
+}
+
+function populatePropagationPaths(paths) {
+  if (!propagationPathsBody) {
+    return;
+  }
+  propagationPathsBody.innerHTML = '';
+  const entries = Array.isArray(paths) ? paths : [];
+  if (!entries.length) {
+    const row = document.createElement('tr');
+    const cell = document.createElement('td');
+    cell.colSpan = 5;
+    cell.textContent = 'Run propagation analysis to populate this table.';
+    cell.style.color = '#64748b';
+    row.appendChild(cell);
+    propagationPathsBody.appendChild(row);
+    return;
+  }
+  entries.forEach((path, index) => {
+    const row = document.createElement('tr');
+    const rankCell = document.createElement('td');
+    rankCell.textContent = `${index + 1}`;
+    const pathCell = document.createElement('td');
+    const pathTitle = document.createElement('div');
+    pathTitle.textContent = `${path.src} → ${path.dst}`;
+    pathCell.appendChild(pathTitle);
+    if (path.narrative || path.description) {
+      const note = document.createElement('div');
+      note.className = 'path-note';
+      note.textContent = path.narrative || path.description;
+      pathCell.appendChild(note);
+    }
+    const supportCell = document.createElement('td');
+    supportCell.classList.add('support-cell');
+    const swatch = document.createElement('span');
+    swatch.className = 'color-swatch';
+    swatch.style.backgroundColor = path.color || supportColorScale(path.support_score);
+    const supportValue = document.createElement('span');
+    supportValue.className = 'support-value';
+    supportValue.textContent = `${formatNumber(path.support_score, 2)}`;
+    const supportMeta = document.createElement('span');
+    supportMeta.className = 'support-meta';
+    supportMeta.textContent = 'composite';
+    supportCell.appendChild(swatch);
+    supportCell.appendChild(supportValue);
+    supportCell.appendChild(supportMeta);
+    const evidenceCell = document.createElement('td');
+    evidenceCell.classList.add('evidence-cell');
+    const evidenceMetrics = buildPropagationEvidenceMetrics(path);
+    if (!evidenceMetrics.length) {
+      evidenceCell.textContent = '–';
+    } else {
+      evidenceMetrics.forEach(({ label, value }) => {
+        const metricRow = document.createElement('div');
+        metricRow.className = 'evidence-metric';
+        const metricLabel = document.createElement('span');
+        metricLabel.className = 'evidence-label';
+        metricLabel.textContent = label;
+        const metricValue = document.createElement('span');
+        metricValue.className = 'evidence-value';
+        metricValue.textContent = value;
+        metricRow.appendChild(metricLabel);
+        metricRow.appendChild(metricValue);
+        evidenceCell.appendChild(metricRow);
+      });
+    }
+    const timingCell = document.createElement('td');
+    timingCell.textContent = formatPropagationTiming(path.time_median, path.time_hpd_low, path.time_hpd_high);
+    row.appendChild(rankCell);
+    row.appendChild(pathCell);
+    row.appendChild(supportCell);
+    row.appendChild(evidenceCell);
+    row.appendChild(timingCell);
+    propagationPathsBody.appendChild(row);
+  });
+}
+
+function buildPropagationEvidenceMetrics(path) {
+  if (!path || typeof path !== 'object') {
+    return [];
+  }
+  const metricDefinitions = [
+    { key: 'posterior_frequency', label: 'Posterior freq', decimals: 2 },
+    { key: 'posterior_support', label: 'Posterior support', decimals: 2 },
+    { key: 'posterior_event_frequency', label: 'Event freq', decimals: 2 },
+    { key: 'bayes_factor', label: 'Bayes factor', decimals: 2 },
+    { key: 'jumps_mean', label: 'Jumps mean', decimals: 2 },
+  ];
+  const metrics = [];
+  metricDefinitions.forEach(({ key, label, decimals }) => {
+    const value = path[key];
+    if (Number.isFinite(value)) {
+      metrics.push({ label, value: formatNumber(value, decimals) });
+    }
+  });
+  return metrics;
+}
+
+function renderPropagationSummary(text) {
+  const message = text || 'No summary available.';
+  if (propagationSummaryEl) {
+    propagationSummaryEl.textContent = message;
+  }
+  setPropagationLlmResultText(message);
+}
+
+function updatePropagationContext(result) {
+  const focusText = result?.focus?.description || '—';
+  const posteriorText = Number.isFinite(result?.posterior_samples)
+    ? `${result.posterior_samples}`
+    : '0';
+  let timelineText = 'No timing info';
+  if (result?.timeline) {
+    const { min_time: minTime, max_time: maxTime } = result.timeline;
+    if (Number.isFinite(minTime) && Number.isFinite(maxTime)) {
+      timelineText = `${formatPropagationTimeValue(minTime)} – ${formatPropagationTimeValue(maxTime)}`;
+    } else if (Number.isFinite(minTime)) {
+      timelineText = formatPropagationTimeValue(minTime);
+    } else if (Number.isFinite(maxTime)) {
+      timelineText = formatPropagationTimeValue(maxTime);
+    }
+  }
+  if (propagationFocusText) {
+    propagationFocusText.textContent = focusText;
+  }
+  if (propagationPosteriorText) {
+    propagationPosteriorText.textContent = posteriorText;
+  }
+  if (propagationTimelineText) {
+    propagationTimelineText.textContent = timelineText;
+  }
+}
+
+function updatePropagationPayloadDisplay(result = propagationState.result) {
+  const payload = result?.llm_payload || propagationState.payload || {};
+  propagationState.payload = payload;
+  if (propagationLlmTextarea) {
+    const serialized = JSON.stringify(payload, null, 2) || '{}';
+    propagationLlmTextarea.value = serialized;
+  }
+}
+
+async function copyToClipboard(text, label) {
+  if (!navigator?.clipboard) {
+    setPropagationStatus('Clipboard API unavailable in this browser.', true);
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    setPropagationStatus(`${label || 'Text'} copied.`);
+  } catch (error) {
+    console.error(error);
+    setPropagationStatus(`Failed to copy ${label || 'text'}.`, true);
+  }
+}
+
+function getPropagationPrompt() {
+  return propagationState.result?.llm_prompt || PROPAGATION_DEFAULT_PROMPT;
+}
+
+async function runClientSideLlm() {
+  resetPropagationLlmLog();
+  appendPropagationLlmLog('Initialising client-side LLM request…', 'muted');
+  if (!propagationState.result) {
+    const message = 'Run propagation analysis before requesting an LLM summary.';
+    appendPropagationLlmLog(message, 'error');
+    setPropagationStatus(message, true);
+    return;
+  }
+  const baseInput = (propagationLlmBaseInput?.value || '').trim() || 'https://api.deepseek.com/v1';
+  const apiBase = baseInput.replace(/\/$/, '');
+  const apiKey = (propagationLlmKeyInput?.value || '').trim();
+  if (!apiKey) {
+    const message = 'Enter an API key to call the LLM endpoint.';
+    appendPropagationLlmLog(message, 'error');
+    setPropagationStatus(message, true);
+    return;
+  }
+  const payload = propagationState.result.llm_payload || propagationState.payload || {};
+  const prompt = getPropagationPrompt();
+  appendPropagationLlmLog('Packing payload for the request…');
+  setPropagationLlmResultText('Packing payload for your LLM…');
+  const body = {
+    model: 'deepseek-chat',
+    messages: [
+      { role: 'system', content: prompt },
+      { role: 'user', content: `Summarize this propagation dataset:\n${JSON.stringify(payload)}` },
+    ],
+    temperature: 0.2,
+    max_tokens: 600,
+  };
+  setPropagationLlmButtonState(true);
+  appendPropagationLlmLog(`Calling ${apiBase}/chat/completions…`);
+  setPropagationLlmResultText('Awaiting LLM response…');
+  setPropagationStatus('Contacting LLM API…');
+  try {
+    const response = await fetch(`${apiBase}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+    });
+    appendPropagationLlmLog('Response received. Parsing…', 'muted');
+    if (!response.ok) {
+      const detail = await response.text();
+      throw new Error(detail || `HTTP ${response.status}`);
+    }
+    const data = await response.json();
+    const content = data?.choices?.[0]?.message?.content?.trim();
+    if (!content) {
+      throw new Error('LLM response missing content.');
+    }
+    renderPropagationSummary(content);
+    appendPropagationLlmLog('Summary updated from LLM output.', 'success');
+    setPropagationStatus('LLM summary updated.');
+  } catch (error) {
+    console.error('LLM request failed', error);
+    const detail = error instanceof Error ? error.message : 'LLM request failed.';
+    appendPropagationLlmLog(detail, 'error');
+    setPropagationStatus(detail, true);
+  } finally {
+    setPropagationLlmButtonState(false);
+  }
+}
+
+function clearPropagationLayer() {
+  if (propagationLayerGroup && typeof propagationLayerGroup.clearLayers === 'function') {
+    propagationLayerGroup.clearLayers();
+  }
+}
+
+function buildArrowHead(latLngs, color) {
+  if (!Array.isArray(latLngs) || latLngs.length < 2 || !ensureLeaflet()) {
+    return null;
+  }
+  const start = latLngs[0];
+  const end = latLngs[latLngs.length - 1];
+  const dx = end.lng - start.lng;
+  const dy = end.lat - start.lat;
+  const length = Math.sqrt(dx * dx + dy * dy) || 1;
+  const size = Math.min(3, Math.max(0.4, length * 0.2));
+  const ux = dx / length;
+  const uy = dy / length;
+  const left = L.latLng(
+    end.lat - ux * size - uy * (size / 2),
+    end.lng - uy * size + ux * (size / 2),
+  );
+  const right = L.latLng(
+    end.lat - ux * size + uy * (size / 2),
+    end.lng - uy * size - ux * (size / 2),
+  );
+  return L.polygon([left, end, right], {
+    color,
+    weight: 0,
+    fillColor: color,
+    fillOpacity: 0.85,
+    opacity: 0,
+  });
+}
+
+function renderPropagationMap(result) {
+  const mapInstance = ensureMap();
+  if (!mapInstance || !ensureLeaflet()) {
+    return;
+  }
+  if (!propagationLayerGroup) {
+    propagationLayerGroup = L.layerGroup().addTo(mapInstance);
+  }
+  propagationLayerGroup.clearLayers();
+  if (!result || !Array.isArray(result.paths) || !result.paths.length) {
+    return;
+  }
+  const locationIndex = new Map();
+  if (Array.isArray(result.locations)) {
+    result.locations.forEach((location) => {
+      if (location && typeof location.latitude === 'number' && typeof location.longitude === 'number') {
+        locationIndex.set(location.label, location);
+      }
+    });
+  }
+  result.paths.forEach((path) => {
+    const src = locationIndex.get(path.src);
+    const dst = locationIndex.get(path.dst);
+    if (!src || !dst) {
+      return;
+    }
+    const latLngs = [
+      L.latLng(src.latitude, src.longitude),
+      L.latLng(dst.latitude, dst.longitude),
+    ];
+    const color = path.color || supportColorScale(path.support_score);
+    const weight = 1.5 + Math.max(0, Number(path.normalized_weight) || 0) * 4;
+    const polyline = L.polyline(latLngs, {
+      color,
+      weight,
+      opacity: 0.9,
+    });
+    const supportText = typeof path.support_score === 'number'
+      ? `Support ${formatNumber(path.support_score, 2)}`
+      : 'Support –';
+    const freqText = typeof path.posterior_frequency === 'number'
+      ? `Posterior ${formatNumber(path.posterior_frequency, 2)}`
+      : '';
+    const lines = [`<strong>${path.src} → ${path.dst}</strong>`, supportText];
+    if (freqText) {
+      lines.push(freqText);
+    }
+    if (path.narrative) {
+      lines.push(path.narrative);
+    } else if (path.description) {
+      lines.push(path.description);
+    }
+    polyline.bindPopup(lines.join('<br/>'));
+    propagationLayerGroup.addLayer(polyline);
+    const arrow = buildArrowHead(latLngs, color);
+    if (arrow) {
+      propagationLayerGroup.addLayer(arrow);
+    }
+  });
+}
+
+async function runPropagationAnalysis() {
+  if (!runPropagationAnalysisButton) {
+    return;
+  }
+  if (!cachedPayload) {
+    setPropagationStatus('Load an MCC tree before running propagation analysis.', true);
+    return;
+  }
+  let topK = Number.parseInt(propagationTopKInput?.value, 10);
+  if (!Number.isFinite(topK) || topK <= 0) {
+    topK = 8;
+  }
+  topK = Math.min(Math.max(topK, 1), 30);
+  if (propagationTopKInput) {
+    propagationTopKInput.value = `${topK}`;
+  }
+  let posteriorLimit = Number.parseInt(propagationPosteriorInput?.value, 10);
+  if (!Number.isFinite(posteriorLimit) || posteriorLimit <= 0) {
+    posteriorLimit = 50;
+  }
+  posteriorLimit = Math.max(5, Math.min(posteriorLimit, 200));
+  if (propagationPosteriorInput) {
+    propagationPosteriorInput.value = `${posteriorLimit}`;
+  }
+
+  const formData = new FormData();
+  if (cachedFilename) {
+    formData.append('filename', cachedFilename);
+  } else if (currentFilename) {
+    formData.append('filename', currentFilename);
+  }
+  formData.append('top_k', `${topK}`);
+  formData.append('posterior_limit', `${posteriorLimit}`);
+  const cladeId = propagationCladeIdInput?.value?.trim();
+  const cladeLabel = propagationCladeLabelInput?.value?.trim();
+  if (cladeId) {
+    formData.append('clade_node_id', cladeId);
+  }
+  if (cladeLabel) {
+    formData.append('clade_label', cladeLabel);
+  }
+  const latestDateValue = latestDateInput?.value?.trim();
+  if (latestDateValue) {
+    formData.append('latest_date', latestDateValue);
+  }
+  if (propagationLogInput?.files?.length) {
+    formData.append('log_file', propagationLogInput.files[0]);
+  }
+  if (propagationTreesInput?.files?.length) {
+    formData.append('trees_file', propagationTreesInput.files[0]);
+  }
+
+  runPropagationAnalysisButton.disabled = true;
+  setPropagationStatus('Estimating propagation pathways…');
+
+  try {
+    const response = await fetch('/api/analysis/propagation', {
+      method: 'POST',
+      body: formData,
+    });
+    if (!response.ok) {
+      const message = await buildErrorMessage(response, 'Propagation analysis failed.');
+      throw new Error(message);
+    }
+    const result = await response.json();
+    handlePropagationResult(result);
+    setPropagationStatus(`Recovered ${result?.path_count || 0} propagation paths.`);
+  } catch (error) {
+    console.error(error);
+    setPropagationStatus(error instanceof Error ? error.message : 'Propagation analysis failed.', true);
+  } finally {
+    runPropagationAnalysisButton.disabled = false;
+  }
+}
+
+function handlePropagationResult(result) {
+  if (!result) {
+    return;
+  }
+  propagationState.result = result;
+  propagationState.exports = result.exports || {};
+  propagationState.prompt = result.llm_prompt || PROPAGATION_DEFAULT_PROMPT;
+  propagationState.payload = result.llm_payload || {};
+  populatePropagationPaths(result.paths || []);
+  renderPropagationSummary(result.summary_text || 'Summary unavailable.');
+  updatePropagationDownloadLinks();
+  renderPropagationMap(result);
+  updatePropagationContext(result);
+  updatePropagationPayloadDisplay(result);
+  resetPropagationLlmLog('Payload updated. Click “Generate summary with my API” to refresh the response.');
+}
+
 async function uploadTreeFile(file) {
   const formData = new FormData();
   formData.append('file', file);
@@ -5456,6 +6123,60 @@ if (metadataSelectionClearButton) {
 if (runDiscreteAnalysisButton) {
   runDiscreteAnalysisButton.addEventListener('click', () => {
     runDiscreteAnalysis();
+  });
+}
+
+if (runPropagationAnalysisButton) {
+  runPropagationAnalysisButton.addEventListener('click', () => {
+    runPropagationAnalysis();
+  });
+}
+
+if (propagationGenerateLlmButton) {
+  propagationGenerateLlmButton.addEventListener('click', () => {
+    runClientSideLlm();
+  });
+}
+
+if (propagationCopyPayloadButton) {
+  propagationCopyPayloadButton.addEventListener('click', () => {
+    const payloadText = propagationLlmTextarea?.value || JSON.stringify(propagationState.payload || {}, null, 2);
+    copyToClipboard(payloadText, 'Payload');
+  });
+}
+
+if (propagationCopySummaryButton) {
+  propagationCopySummaryButton.addEventListener('click', () => {
+    const text = (propagationLlmOutputEl?.textContent || '').trim()
+      || propagationSummaryEl?.textContent
+      || '';
+    copyToClipboard(text, 'Summary');
+  });
+}
+
+if (propagationCopyPromptButton) {
+  propagationCopyPromptButton.addEventListener('click', () => {
+    copyToClipboard(getPropagationPrompt(), 'Prompt');
+  });
+}
+
+if (propagationUseSelectionButton) {
+  propagationUseSelectionButton.addEventListener('click', () => {
+    const anchorId = selectionState.anchorId
+      || ((selectionState.nodeIds instanceof Set && selectionState.nodeIds.size > 0)
+        ? selectionState.nodeIds.values().next().value
+        : null);
+    if (!anchorId) {
+      setPropagationStatus('Select a branch on the phylogeny first.', true);
+      return;
+    }
+    if (propagationCladeIdInput) {
+      propagationCladeIdInput.value = anchorId;
+    }
+    if (propagationCladeLabelInput) {
+      propagationCladeLabelInput.value = '';
+    }
+    setPropagationStatus(`Using ${anchorId} as the propagation focus.`);
   });
 }
 
@@ -5763,6 +6484,7 @@ applyTreeMapLayout(layoutState.treePanelRatio);
 setupPanelResizers();
 
 resetDiscretePanel();
+resetPropagationPanel();
 updateDiscreteControlsAvailability();
 
 document.addEventListener('DOMContentLoaded', () => {

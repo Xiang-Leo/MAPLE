@@ -66,6 +66,18 @@ class LocationAccumulator:
         return (self.lat_sum / self.weight_sum, self.lon_sum / self.weight_sum)
 
 
+@dataclass
+class DiscreteTreeSummary:
+    """Reusable summary that decouples aggregation from file exports."""
+
+    root_distribution: dict[str, float]
+    node_summaries: list[NodeAggregate]
+    edge_summaries: list[EdgeAggregate]
+    node_distributions: dict[str, dict[str, float]]
+    best_states: dict[str, tuple[str, float]]
+    reference_year: Optional[float]
+
+
 class DiscreteAnalysisService:
     """Service layer responsible for computing discrete trait summaries."""
 
@@ -75,25 +87,14 @@ class DiscreteAnalysisService:
         self.analysis_dir = self.data_dir / "analysis"
         self.analysis_dir.mkdir(parents=True, exist_ok=True)
 
-    def run_analysis(
+    def summarise_tree(
         self,
         nodes: list[TreeNode],
         edges: list[TreeEdge],
         support_table: Optional[str] = None,
-        top_k: int = 10,
-    ) -> DiscreteAnalysisResult:
-        """Run the discrete analysis and persist artefacts.
-
-        Args:
-            nodes: Tree nodes parsed from the MCC tree.
-            edges: Directed edges of the MCC tree.
-            support_table: Optional CSV/TSV text with BSSVS/Markov jumps output.
-            top_k: Number of pathways to highlight in the summary.
-
-        Returns:
-            A :class:`DiscreteAnalysisResult` describing posterior rankings and
-            links to generated artefacts.
-        """
+        support_metrics: Optional[dict[tuple[str, str], dict[str, Any]]] = None,
+    ) -> DiscreteTreeSummary:
+        """Summarise the MCC tree without writing artefacts."""
 
         if not nodes:
             raise ValueError("Tree payload has no nodes to analyse.")
@@ -172,11 +173,13 @@ class DiscreteAnalysisService:
                         )
                     )
 
-        support_metrics = self._parse_support_table(support_table) if support_table else {}
+        metrics = support_metrics
+        if metrics is None:
+            metrics = self._parse_support_table(support_table) if support_table else {}
 
         edge_summaries: list[EdgeAggregate] = []
         for (src, dst), obs_list in observations.items():
-            summary = self._summarise_edge(src, dst, obs_list, support_metrics.get((src, dst)))
+            summary = self._summarise_edge(src, dst, obs_list, metrics.get((src, dst)))
             if summary.weight <= 0:
                 continue
             edge_summaries.append(summary)
@@ -204,17 +207,37 @@ class DiscreteAnalysisService:
                 )
             )
 
+        return DiscreteTreeSummary(
+            root_distribution=root_distribution,
+            node_summaries=node_summaries,
+            edge_summaries=edge_summaries,
+            node_distributions={node.id: self._normalise_distribution(distributions.get(node.id)) for node in nodes},
+            best_states=best_states,
+            reference_year=reference_year,
+        )
+
+    def run_analysis(
+        self,
+        nodes: list[TreeNode],
+        edges: list[TreeEdge],
+        support_table: Optional[str] = None,
+        top_k: int = 10,
+    ) -> DiscreteAnalysisResult:
+        """Run the discrete analysis and persist artefacts."""
+
+        summary = self.summarise_tree(nodes, edges, support_table=support_table)
+
         analysis_id = uuid4().hex
         output_dir = self.analysis_dir / analysis_id
         output_dir.mkdir(parents=True, exist_ok=False)
 
-        self._write_nodes_csv(output_dir, node_summaries)
-        self._write_edges_csv(output_dir, edge_summaries)
-        self._write_geojson(output_dir, node_summaries, edge_summaries)
+        self._write_nodes_csv(output_dir, summary.node_summaries)
+        self._write_edges_csv(output_dir, summary.edge_summaries)
+        self._write_geojson(output_dir, summary.node_summaries, summary.edge_summaries)
         self._write_summary_markdown(
             output_dir,
-            root_distribution,
-            edge_summaries[: top_k or 10],
+            summary.root_distribution,
+            summary.edge_summaries[: top_k or 10],
         )
 
         exports = {
@@ -227,16 +250,16 @@ class DiscreteAnalysisService:
         root_rank = [
             LocationPosterior(location=location, probability=probability)
             for location, probability in sorted(
-                root_distribution.items(), key=lambda item: item[1], reverse=True
+                summary.root_distribution.items(), key=lambda item: item[1], reverse=True
             )
         ]
 
         return DiscreteAnalysisResult(
             analysis_id=analysis_id,
             root_distribution=root_rank,
-            top_paths=edge_summaries[: top_k or 10],
-            nodes=node_summaries,
-            edges=edge_summaries,
+            top_paths=summary.edge_summaries[: top_k or 10],
+            nodes=summary.node_summaries,
+            edges=summary.edge_summaries,
             exports=exports,
         )
 
@@ -362,18 +385,33 @@ class DiscreteAnalysisService:
         latitude = None
         longitude = None
         for key in lat_keys:
-            value = traits.get(key)
-            if DiscreteAnalysisService._is_number(value):
-                latitude = float(value)
+            coordinate = DiscreteAnalysisService._parse_coordinate_value(traits.get(key))
+            if coordinate is not None:
+                latitude = coordinate
                 break
         for key in lon_keys:
-            value = traits.get(key)
-            if DiscreteAnalysisService._is_number(value):
-                longitude = float(value)
+            coordinate = DiscreteAnalysisService._parse_coordinate_value(traits.get(key))
+            if coordinate is not None:
+                longitude = coordinate
                 break
         if latitude is None or longitude is None:
             return None
         return (latitude, longitude)
+
+    @staticmethod
+    def _parse_coordinate_value(value: Any) -> Optional[float]:
+        if isinstance(value, (int, float)):
+            return float(value) if math.isfinite(float(value)) else None
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned:
+                return None
+            try:
+                parsed = float(cleaned)
+            except ValueError:
+                return None
+            return parsed if math.isfinite(parsed) else None
+        return None
 
     @staticmethod
     def _is_number(value: Any) -> bool:

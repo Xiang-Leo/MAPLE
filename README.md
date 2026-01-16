@@ -117,6 +117,42 @@ Example JSON configuration:
 
 - The trait summary panel ranks trait values by frequency.
 
+### Propagation Explorer & LLM summaries
+
+The **Propagation Explorer** panel ingests the trio of BEAST artefacts (MCC tree, `.log`, and `.trees`) to estimate transmission pathways for either the full tree or a selected clade.
+
+- Upload a support table/log file and a posterior `.trees` file, optionally target a node ID/label, and specify how many posterior samples to scan.
+- The backend endpoint (`POST /api/analysis/propagation`) merges MCC-derived transitions with BSSVS/Markov jumps support, posterior frequencies (by iterating the `.trees` file), and a lightweight geographic resolver (based on Natural Earth polygons).
+- The backend endpoint (`POST /api/analysis/propagation`) merges MCC-derived transitions with BSSVS/Markov jumps support, posterior frequencies (by iterating the `.trees` file), and a lightweight geographic resolver (based on Natural Earth polygons). Posterior summarisation is multi-threaded; tune `MAPLE_PROPAGATION_WORKERS=<int>` if you want to control the number of worker threads.
+- Artefacts are stored under `data/propagation/<analysis_id>/` and exposed via `GET /api/analysis/propagation/{analysis_id}/{paths.json|paths.txt|map.geojson|map.png}` for publication-ready downloads.
+- Arrows on the map are colour-scaled by a `support_score` that blends MCC weights, posterior inclusion, and log-derived metrics; the PNG export draws the same arrows over a Natural Earth basemap.
+
+A minimalist location-resolution API (`POST /api/locations/resolve`) is also available; submit `{ "locations": [{"label": "Tip1", "latitude": 34.0, "longitude": 108.9}, ...] }` and the service will return inferred country/region fields (confidence-weighted).
+
+### Admin-1 Resolver Configuration
+
+- Set `MAPLE_ADMIN_LEVEL=1` to enable optional Admin-1 (state/province) lookups; the existing Natural Earth admin-0 resolver stays active as a fallback.
+- Supply an admin-1 dataset via `MAPLE_ADMIN1_PATH` (GeoJSON file or a directory containing a `.shp`) and choose a source tag with `MAPLE_ADMIN1_SOURCE` (`naturalearth`, `gadm`, `geoboundaries`, or `custom`).
+- Override column names by exporting `MAPLE_ADMIN1_NAME_FIELD` / `MAPLE_ADMIN1_COUNTRY_FIELD` when fields differ from the defaults listed in `summary.md`. `MAPLE_ADMIN1_EPSILON` controls the buffer (degrees) used when matching points that fall exactly on a polygon boundary.
+- Results now expose neutral fields (`admin0_name`, `admin1_name`, `region_name`) plus per-point diagnostics: whether admin-1/admin-0 resolved, whether a fallback occurred, and what epsilon was used. Points are cached by rounded coordinates (0.1° by default) to avoid re-reading geometries.
+- All boundaries are treated strictly as they are encoded in the supplied dataset; swap in your preferred source to satisfy regional compliance rules, and record the source/version/checksum alongside any published results.
+
+#### LLM integration
+
+Propagation now ships with a deterministic textual summary (no API keys are stored on disk). If you would like to rephrase the output with your own LLM credentials, use the **Bring-your-own LLM** block inside the Propagation Explorer:
+
+1. Paste your API base URL (e.g. `https://api.deepseek.com/v1`) and API key in the browser-only form.
+2. Inspect/copy the JSON payload plus the system prompt.
+3. Click **Generate summary with my API** to call the remote endpoint directly from the browser, or paste the payload into any external tool.
+
+The baked-in system prompt is:
+
+```
+You are an evolutionary dynamics assistant. Summarize the likely geographic transmission routes described in the JSON payload. Highlight high-confidence flows, mention notable origins/destinations, and describe temporal ordering when available. Respond in concise academic English with one short paragraph followed by up to three bullet points emphasising strong routes or lingering uncertainty.
+```
+
+If you skip the API step, the deterministic summary remains available for reporting.
+
 ## Extension Ideas
 
 - **Additional parsing logic**: expand `backend/app/services/tree_parser.py` to support custom traits or alternative tree formats.

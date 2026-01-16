@@ -9,3 +9,4 @@ tree_payload.json
 .pyinstaller/
 build/
 dist/
+summary.md

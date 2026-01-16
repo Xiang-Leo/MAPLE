@@ -280,6 +280,143 @@
             </div>
           </section>
 
+          <section class="panel" id="propagation-panel">
+            <h2>Propagation Explorer</h2>
+            <p class="panel-note">Merge BEAST log / posterior trees with the MCC context to estimate clade-specific spread. Colours reflect posterior/post-hoc support and can be exported as GeoJSON/PNG for publication.</p>
+            <div class="analysis-controls">
+              <div class="control-field">
+                <label for="propagation-log-file">BEAST log / support table</label>
+                <input type="file" id="propagation-log-file" accept=".log,.txt,.csv,.tsv" />
+              </div>
+              <div class="control-field">
+                <label for="propagation-trees-file">Posterior trees (.trees)</label>
+                <input type="file" id="propagation-trees-file" accept=".trees,.tree,.tre,.nexus,.nwk,.newick" />
+              </div>
+            </div>
+            <div class="analysis-controls propagation-focus-controls">
+              <div class="propagation-field-grid">
+                <div class="control-field">
+                  <label for="propagation-clade-id">Node ID focus</label>
+                  <input type="text" id="propagation-clade-id" placeholder="n42" />
+                  <span class="control-hint">Click any branch, then choose “Use current selection”. Leave blank to analyse the full tree.</span>
+                </div>
+                <div class="control-field">
+                  <label for="propagation-clade-label">Tip label focus</label>
+                  <input type="text" id="propagation-clade-label" placeholder="Asia_2019" />
+                </div>
+              </div>
+            </div>
+            <div class="analysis-controls propagation-params-controls">
+              <div class="propagation-field-grid">
+                <div class="control-field">
+                  <label for="propagation-top-k">Top transitions</label>
+                  <input type="number" id="propagation-top-k" min="1" max="30" step="1" value="8" />
+                </div>
+                <div class="control-field">
+                  <label for="propagation-posterior-limit">Posterior trees</label>
+                  <input type="number" id="propagation-posterior-limit" min="5" max="200" step="5" value="50" />
+                  <span class="control-hint">Limit the number of posterior trees to parse for speed.</span>
+                </div>
+              </div>
+            </div>
+            <div class="analysis-controls propagation-button-row">
+              <button id="propagation-use-selection" type="button" class="ghost-button">Use current selection</button>
+              <button id="run-propagation-analysis" type="button" class="ghost-button">Run propagation</button>
+            </div>
+            <span id="propagation-status" class="status-message"></span>
+            <div class="analysis-grid propagation-layout">
+              <div>
+                <h3>Leading transitions</h3>
+                <table class="analysis-table" id="propagation-paths-table">
+                  <thead>
+                    <tr>
+                      <th>Rank</th>
+                      <th>Path</th>
+                      <th>Composite support</th>
+                      <th>Evidence metrics</th>
+                      <th>Timing</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+              <div class="propagation-summary-block">
+                <h3>Summary</h3>
+                <pre id="propagation-summary" class="llm-summary">Upload BEAST outputs to generate a propagation narrative.</pre>
+                <p class="control-hint">Prompt: “You are an evolutionary dynamics assistant…” using DeepSeek when configured; otherwise a deterministic fallback.</p>
+                <div class="propagation-context" id="propagation-context">
+                  <div>
+                    <div class="context-label">Focus</div>
+                    <div id="propagation-focus-text" class="context-value">–</div>
+                  </div>
+                  <div>
+                    <div class="context-label">Posterior samples</div>
+                    <div id="propagation-posterior-text" class="context-value">0</div>
+                  </div>
+                  <div>
+                    <div class="context-label">Timeline</div>
+                    <div id="propagation-timeline-text" class="context-value">No timing info</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="propagation-ai-panel">
+              <h3>Bring-your-own LLM</h3>
+              <p class="panel-note">Supply your own API endpoint/key (kept in the browser only) to turn the payload below into a publication-ready paragraph.</p>
+              <div class="analysis-controls propagation-ai-controls">
+                <div class="control-field">
+                  <label for="propagation-llm-base">LLM API base</label>
+                  <input type="url" id="propagation-llm-base" placeholder="https://api.deepseek.com/v1" />
+                </div>
+                <div class="control-field">
+                  <label for="propagation-llm-key">LLM API key</label>
+                  <input type="password" id="propagation-llm-key" placeholder="sk-..." autocomplete="off" />
+                </div>
+                <button id="propagation-generate-llm" type="button" class="ghost-button">Generate summary with my API</button>
+                <a id="propagation-api-link" class="ghost-button" href="https://platform.deepseek.com/api_keys" target="_blank" rel="noreferrer">Open API portal</a>
+              </div>
+              <div class="propagation-prompt-block">
+                <label for="propagation-llm-json">Payload shared with the LLM</label>
+                <div class="llm-payload-grid">
+                  <div class="llm-panel">
+                    <div class="llm-panel-label">Request JSON</div>
+                    <textarea id="propagation-llm-json" readonly rows="6">{}</textarea>
+                  </div>
+                  <div class="llm-panel">
+                    <div class="llm-panel-label">LLM output</div>
+                    <pre
+                      id="propagation-llm-output"
+                      class="llm-output"
+                      tabindex="0"
+                    >Run propagation analysis to preview LLM responses here.</pre>
+                  </div>
+                </div>
+                <div class="prompt-actions">
+                  <button id="propagation-copy-payload" type="button" class="ghost-button">Copy payload</button>
+                  <button id="propagation-copy-summary" type="button" class="ghost-button">Copy current summary</button>
+                  <button id="propagation-copy-prompt" type="button" class="ghost-button">Copy prompt</button>
+                </div>
+                <div class="llm-log-wrapper">
+                  <div class="llm-log-label">LLM request log</div>
+                  <div id="propagation-llm-log" class="llm-log" aria-live="polite">
+                    <div class="llm-log-entry muted">Configure your API endpoint above and click “Generate summary with my API”.</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="analysis-downloads">
+              <h3>Downloads</h3>
+              <div class="download-row">
+                <a id="download-propagation-json" class="ghost-button is-disabled" href="#" download="paths.json">Paths JSON</a>
+                <a id="download-propagation-text" class="ghost-button is-disabled" href="#" download="paths.txt">Summary TXT</a>
+                <a id="download-propagation-geojson" class="ghost-button is-disabled" href="#" download="map.geojson">Map GeoJSON</a>
+                <a id="download-propagation-map" class="ghost-button is-disabled" href="#" download="map.png">Map PNG</a>
+                <a id="download-propagation-map-svg" class="ghost-button is-disabled" href="#" download="map.svg">Map SVG</a>
+                <a id="download-propagation-map-pdf" class="ghost-button is-disabled" href="#" download="map.pdf">Map PDF</a>
+              </div>
+            </div>
+          </section>
+
           <section class="panel is-temporarily-hidden" id="comparison-panel">
             <h2>Tree Comparison</h2>
             <p class="panel-note">Upload or link multiple MCC trees to compare discrete spread pathways across scenarios.</p>

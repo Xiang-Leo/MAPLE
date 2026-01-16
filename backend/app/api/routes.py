@@ -3,10 +3,17 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 from typing import Optional
+from uuid import uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+
+from ..models.propagation import (
+    LocationResolveRequest,
+    LocationResolveResponse,
+    PropagationAnalysisResult,
+)
 
 from ..core.config import get_settings
 from ..models.discrete import DiscreteAnalysisResult, DiscreteComparisonResult
@@ -15,7 +22,9 @@ from ..services.tree_parser import TreeParseError
 from ..services.tree_service import MCCTreeService
 from ..services.discrete_analysis import get_discrete_analysis_service
 from ..services.comparison_service import get_tree_comparison_service
+from ..services.location_resolver import LocationCandidateRecord, get_location_resolver_service
 from ..services.migration_matrix import build_migration_matrix
+from ..services.propagation_analysis import get_propagation_analysis_service
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +144,95 @@ def download_discrete_artifact(analysis_id: str, artifact: str) -> FileResponse:
     return FileResponse(path, media_type=allowed[artifact], filename=artifact)
 
 
+@router.post("/analysis/propagation", response_model=PropagationAnalysisResult)
+async def run_propagation_analysis(
+    filename: Optional[str] = Form(None),
+    log_file: Optional[UploadFile] = File(None),
+    trees_file: Optional[UploadFile] = File(None),
+    clade_node_id: Optional[str] = Form(None),
+    clade_label: Optional[str] = Form(None),
+    top_k: Optional[int] = Form(10),
+    posterior_limit: Optional[int] = Form(50),
+    latest_date: Optional[str] = Form(None),
+) -> PropagationAnalysisResult:
+    service = _get_service()
+    try:
+        payload = service.load_tree(filename)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except TreeParseError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    log_text = None
+    if log_file is not None:
+        try:
+            log_bytes = await log_file.read()
+            log_text = log_bytes.decode("utf-8", errors="ignore")
+        except Exception as exc:  # pragma: no cover - defensive decode
+            raise HTTPException(status_code=400, detail=f"Unable to read log file: {exc}") from exc
+
+    settings = get_settings()
+    posterior_path: Optional[Path] = None
+    temp_path: Optional[Path] = None
+    if trees_file is not None:
+        upload_dir = settings.data_dir / "upload_cache"
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        temp_path = upload_dir / f"posterior_{uuid4().hex}.trees"
+        try:
+            contents = await trees_file.read()
+            temp_path.write_bytes(contents)
+            posterior_path = temp_path
+        except Exception as exc:  # pragma: no cover - I/O safety
+            if temp_path.exists():
+                temp_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail=f"Unable to persist trees file: {exc}") from exc
+
+    try:
+        resolved_top_k = int(top_k) if top_k is not None else 10
+        resolved_limit = int(posterior_limit) if posterior_limit is not None else 50
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="top_k and posterior_limit must be integers") from exc
+
+    propagation_service = get_propagation_analysis_service()
+    try:
+        result = propagation_service.run_analysis(
+            payload=payload,
+            log_text=log_text,
+            posterior_path=posterior_path,
+            clade_node_id=clade_node_id,
+            clade_label=clade_label,
+            top_k=resolved_top_k,
+            posterior_limit=resolved_limit,
+            latest_date=latest_date,
+        )
+    finally:
+        if temp_path and temp_path.exists():
+            temp_path.unlink(missing_ok=True)
+
+    return result
+
+
+@router.get("/analysis/propagation/{analysis_id}/{artifact}")
+def download_propagation_artifact(analysis_id: str, artifact: str) -> FileResponse:
+    settings = get_settings()
+    allowed = {
+        "paths.json": "application/json",
+        "paths.txt": "text/plain",
+        "map.geojson": "application/geo+json",
+        "map.png": "image/png",
+        "map.svg": "image/svg+xml",
+        "map.pdf": "application/pdf",
+    }
+    if artifact not in allowed:
+        raise HTTPException(status_code=404, detail="Unknown propagation artefact")
+
+    path = settings.data_dir / "propagation" / analysis_id / artifact
+    if not path.exists() or not path.is_file():
+        raise HTTPException(status_code=404, detail="Artefact not found.")
+
+    return FileResponse(path, media_type=allowed[artifact], filename=artifact)
+
+
 @router.post("/analysis/discrete/compare", response_model=DiscreteComparisonResult)
 async def compare_discrete_trees(request: DiscreteComparisonRequest) -> DiscreteComparisonResult:
     service = _get_service()
@@ -201,3 +299,21 @@ def get_migration_matrix(filename: Optional[str] = None) -> dict[str, object]:
         "targets": targets,
         "counts": counts,
     }
+
+
+@router.post("/locations/resolve", response_model=LocationResolveResponse)
+async def resolve_locations(request: LocationResolveRequest) -> LocationResolveResponse:
+    if not request.locations:
+        raise HTTPException(status_code=400, detail="Provide at least one location to resolve.")
+
+    resolver = get_location_resolver_service()
+    candidates = [
+        LocationCandidateRecord(
+            label=item.label or f"location_{index + 1}",
+            latitude=item.latitude,
+            longitude=item.longitude,
+        )
+        for index, item in enumerate(request.locations)
+    ]
+    resolved, diagnostics = resolver.resolve_many(candidates)
+    return LocationResolveResponse(resolved=resolved, diagnostics=diagnostics)

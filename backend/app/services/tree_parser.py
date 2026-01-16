@@ -218,18 +218,78 @@ def load_mcc_tree(tree_path: Path) -> TreePayload:
         logger.exception("Biopython failed to read MCC tree", extra={"tree_path": str(tree_path)})
         raise TreeParseError(f"Failed to parse MCC tree: {exc}") from exc
 
+    payload = _build_payload(tree)
+    _append_debug(f"load_mcc_tree:end:{tree_path}:nodes={len(payload.nodes)}\n")
+    return payload
+
+
+def iter_posterior_trees(tree_path: Path, limit: Optional[int] = None):
+    """Yield TreePayload objects from posterior *.trees files."""
+
+    if not tree_path.exists():
+        raise FileNotFoundError(f"Posterior trees file not found: {tree_path}")
+
+    tree_format = _ensure_tree_format(tree_path)
+    yielded = 0
+
+    if tree_format == "nexus":
+        raw_text = tree_path.read_text(encoding="utf-8")
+        translate_block = _extract_translate_block(raw_text)
+        translate_map = _parse_translate_block(translate_block)
+        for match in TREE_PATTERN.finditer(raw_text):
+            tree_string = match.group(1).strip()
+            if not tree_string:
+                continue
+            replaced = _apply_translate_map(tree_string, translate_map)
+            try:
+                tree = Phylo.read(io.StringIO(replaced), "newick")
+            except Exception:
+                continue
+            yield _build_payload(tree)
+            yielded += 1
+            if limit and yielded >= limit:
+                break
+        return
+
+    with tree_path.open("r", encoding="utf-8") as handle:
+        for raw_line in handle:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            tree_string = _extract_newick_from_line(line)
+            if not tree_string:
+                continue
+            try:
+                tree = Phylo.read(io.StringIO(tree_string), "newick")
+            except Exception:
+                continue
+            yield _build_payload(tree)
+            yielded += 1
+            if limit and yielded >= limit:
+                break
+
+
+def _extract_newick_from_line(line: str) -> Optional[str]:
+    stripped = line.strip()
+    if not stripped:
+        return None
+    if stripped.lower().startswith("tree") and "=" in stripped:
+        stripped = stripped.split("=", 1)[1].strip()
+    if "(" not in stripped:
+        return None
+    if not stripped.endswith(";"):
+        stripped = f"{stripped};"
+    return stripped
+
+
+def _build_payload(tree) -> TreePayload:
     depths: Dict[Any, float] = tree.depths()
     if not depths:
-        logger.error(
-            "Tree depths could not be computed", extra={"tree_path": str(tree_path)}
-        )
         raise TreeParseError("Tree depths could not be computed; check branch lengths.")
 
     max_depth = max(depths.values())
-
     nodes: Dict[Any, TreeNode] = {}
     edges: List[TreeEdge] = []
-
     counter = {"value": 0}
 
     def walk(clade, parent_id: Optional[str] = None) -> None:
@@ -238,14 +298,8 @@ def load_mcc_tree(tree_path: Path) -> TreePayload:
         branch_length = clade.branch_length if clade.branch_length is not None else None
         time_from_root = depths.get(clade, 0.0)
         time_before_present = max_depth - time_from_root
-
         traits = _parse_comment(getattr(clade, "comment", None))
-
-        label = getattr(clade, "name", None)
-        if not label:
-            # Fall back to tip labels stored on terminals
-            label = getattr(clade, "taxon", None)
-
+        label = getattr(clade, "name", None) or getattr(clade, "taxon", None)
         node = TreeNode(
             id=node_id,
             label=label,
@@ -256,16 +310,12 @@ def load_mcc_tree(tree_path: Path) -> TreePayload:
             traits=traits,
         )
         nodes[clade] = node
-
         if parent_id is not None:
             edges.append(TreeEdge(parent_id=parent_id, child_id=node_id))
-
         for child in clade.clades:
             walk(child, node_id)
 
     walk(tree.root)
-
-    _append_debug(f"load_mcc_tree:end:{tree_path}:nodes={len(nodes)}\n")
 
     metadata = TreeMetadata(
         name=getattr(tree, "name", None),

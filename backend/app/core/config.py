@@ -16,6 +16,11 @@ class Settings(BaseSettings):
         env="LOCALPHYLOGEO_TREE_PATH",
         description="Path to the default MCC tree file to load on startup.",
     )
+    propagation_workers: int = Field(
+        default=4,
+        env="MAPLE_PROPAGATION_WORKERS",
+        description="Number of worker threads used when parsing posterior trees.",
+    )
 
     class Config:
         env_file = ".env"
