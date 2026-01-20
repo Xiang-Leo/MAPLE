@@ -56,6 +56,19 @@ class LocationResolution(BaseModel):
     )
 
 
+class RepresentativePointDiagnostics(BaseModel):
+    label: str
+    method: str = Field(default="median", description="Aggregation method used for the representative coordinate.")
+    scope: str = Field(default="region", description="Context for the representative point (e.g., region or country).")
+    sample_count: int = Field(default=0, ge=0)
+    latitude_median: Optional[float] = None
+    longitude_median: Optional[float] = None
+    latitude_min: Optional[float] = None
+    latitude_max: Optional[float] = None
+    longitude_min: Optional[float] = None
+    longitude_max: Optional[float] = None
+
+
 class PropagationPath(BaseModel):
     rank: int = Field(..., ge=1)
     src: str
@@ -63,6 +76,15 @@ class PropagationPath(BaseModel):
     weight: float = Field(..., ge=0.0)
     normalized_weight: float = Field(..., ge=0.0, le=1.0)
     support_score: float = Field(..., ge=0.0, le=1.0)
+    priority_rank: int = Field(
+        default=1,
+        ge=1,
+        description="Priority band derived from leading rank/support (1 = highest).",
+    )
+    priority_label: str = Field(
+        default="Critical",
+        description="Human-readable label describing the priority band.",
+    )
     count: int = Field(default=0, ge=0, description="Number of parent→child events contributing to this path.")
     count_hpd_low: Optional[float] = Field(default=None)
     count_hpd_high: Optional[float] = Field(default=None)
@@ -106,7 +128,11 @@ class PropagationPath(BaseModel):
     time_low: Optional[float] = Field(default=None)
     time_high: Optional[float] = Field(default=None)
     distance_km: Optional[float] = Field(default=None)
-    color: str = Field(..., description="Hex color encoding the support score.")
+    color: str = Field(..., description="Hex color encoding the priority band.")
+    support_color: Optional[str] = Field(
+        default=None,
+        description="Legacy support-gradient colour retained for compatibility.",
+    )
     description: Optional[str] = Field(default=None)
     narrative: Optional[str] = Field(
         default=None,
@@ -134,6 +160,18 @@ class PropagationExports(BaseModel):
     map_png: Optional[str] = None
     map_svg: Optional[str] = None
     map_pdf: Optional[str] = None
+    map_publication_png: Optional[str] = None
+    map_publication_svg: Optional[str] = None
+    map_publication_pdf: Optional[str] = None
+    map_publication_geojson: Optional[str] = None
+    map_local_png: Optional[str] = None
+    map_local_svg: Optional[str] = None
+    map_local_pdf: Optional[str] = None
+    summary_md: Optional[str] = None
+    map_local_exports: dict[str, dict[str, Optional[str]]] = Field(
+        default_factory=dict,
+        description="Per-continent local circulation exports (e.g. Europe→{png, pdf}).",
+    )
 
 
 class LocationResolveDiagnostics(BaseModel):
@@ -153,6 +191,10 @@ class PropagationDiagnostics(BaseModel):
     skipped_branches: int = 0
     resolved_rate: float = 0.0
     resolver: Optional[LocationResolveDiagnostics] = None
+    representative_points: list[RepresentativePointDiagnostics] = Field(
+        default_factory=list,
+        description="Per-label diagnostics for representative point calculations.",
+    )
 
 
 class PropagationAnalysisResult(BaseModel):
@@ -168,6 +210,10 @@ class PropagationAnalysisResult(BaseModel):
     paths: list[PropagationPath] = Field(
         default_factory=list,
         description="Top overall paths (kept for backwards compatibility).",
+    )
+    leading_path: Optional[PropagationPath] = Field(
+        default=None,
+        description="Highest-priority path derived from the leading transition ranking.",
     )
     top_overall_paths: list[PropagationPath] = Field(
         default_factory=list,

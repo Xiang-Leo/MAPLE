@@ -222,15 +222,33 @@ def download_propagation_artifact(analysis_id: str, artifact: str) -> FileRespon
         "map.png": "image/png",
         "map.svg": "image/svg+xml",
         "map.pdf": "application/pdf",
+        "map_publication.png": "image/png",
+        "map_publication.svg": "image/svg+xml",
+        "map_publication.pdf": "application/pdf",
+        "map_publication.geojson": "application/geo+json",
+        "map_local_overview.png": "image/png",
+        "map_local_overview.svg": "image/svg+xml",
+        "map_local_overview.pdf": "application/pdf",
+        "summary.md": "text/markdown",
     }
-    if artifact not in allowed:
+    media_type = allowed.get(artifact)
+    if media_type is None and artifact.startswith("map_local_"):
+        if artifact.endswith(".png"):
+            media_type = "image/png"
+        elif artifact.endswith(".svg"):
+            media_type = "image/svg+xml"
+        elif artifact.endswith(".pdf"):
+            media_type = "application/pdf"
+        elif artifact.endswith(".geojson"):
+            media_type = "application/geo+json"
+    if media_type is None:
         raise HTTPException(status_code=404, detail="Unknown propagation artefact")
 
     path = settings.data_dir / "propagation" / analysis_id / artifact
     if not path.exists() or not path.is_file():
         raise HTTPException(status_code=404, detail="Artefact not found.")
 
-    return FileResponse(path, media_type=allowed[artifact], filename=artifact)
+    return FileResponse(path, media_type=media_type, filename=artifact)
 
 
 @router.post("/analysis/discrete/compare", response_model=DiscreteComparisonResult)

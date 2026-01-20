@@ -6,6 +6,7 @@
     <title>MAPLE</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
     <link rel="stylesheet" href="css/styles.css" />
+    <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js" defer></script>
   </head>
   <body>
     <header>
@@ -122,7 +123,7 @@
               <div class="download-group">
                 <label>Map Export</label>
                 <button id="export-map-geojson" type="button" class="ghost-button">Download GeoJSON</button>
-                <button id="export-map-image" type="button" class="ghost-button">Download PNG</button>
+                <button id="export-map-pdf" type="button" class="ghost-button">Download PDF</button>
               </div>
             </div>
           </div>
@@ -169,7 +170,7 @@
         <div class="content-area">
           <section class="visual-grid">
             <div class="tree-map-container" id="tree-map-container">
-              <div class="tree-panel-wrapper" id="tree-panel-wrapper">
+              <div class="panel-column" id="tree-panel-column">
                 <div class="panel" id="tree-panel">
                   <h2>Phylogeny</h2>
                   <p class="panel-note">Enable brush selection to drag across clades and inspect them alongside the map.</p>
@@ -183,8 +184,8 @@
                       aria-label="Resize tree panel height"
                     ></div>
                   </div>
+                  <div id="selection-info" class="selection-info">Click tree nodes to see details.</div>
                 </div>
-                <div id="selection-info" class="selection-info">Click tree nodes to see details.</div>
               </div>
               <div
                 id="tree-map-resizer"
@@ -324,7 +325,7 @@
               <button id="run-propagation-analysis" type="button" class="ghost-button">Run propagation</button>
             </div>
             <span id="propagation-status" class="status-message"></span>
-            <div class="analysis-grid propagation-layout">
+            <div class="propagation-layout">
               <div>
                 <h3>Leading transitions</h3>
                 <table class="analysis-table" id="propagation-paths-table">
@@ -344,6 +345,31 @@
                 <h3>Summary</h3>
                 <pre id="propagation-summary" class="llm-summary">Upload BEAST outputs to generate a propagation narrative.</pre>
                 <p class="control-hint">Prompt: “You are an evolutionary dynamics assistant…” using DeepSeek when configured; otherwise a deterministic fallback.</p>
+                <div class="propagation-leading-card" id="propagation-leading" aria-live="polite">
+                  <div class="context-label">Final propagation path</div>
+                  <div class="leading-main">
+                    <span id="propagation-leading-path" class="leading-path-text">–</span>
+                    <span id="propagation-leading-priority" class="priority-pill">–</span>
+                  </div>
+                  <div class="leading-metrics">
+                    <div>
+                      <div class="metric-label">Support</div>
+                      <div id="propagation-leading-support" class="metric-value">–</div>
+                    </div>
+                    <div>
+                      <div class="metric-label">Posterior</div>
+                      <div id="propagation-leading-posterior" class="metric-value">–</div>
+                    </div>
+                    <div>
+                      <div class="metric-label">Events</div>
+                      <div id="propagation-leading-count" class="metric-value">–</div>
+                    </div>
+                    <div>
+                      <div class="metric-label">Timing</div>
+                      <div id="propagation-leading-timing" class="metric-value">–</div>
+                    </div>
+                  </div>
+                </div>
                 <div class="propagation-context" id="propagation-context">
                   <div>
                     <div class="context-label">Focus</div>
@@ -381,6 +407,12 @@
                   <div class="llm-panel">
                     <div class="llm-panel-label">Request JSON</div>
                     <textarea id="propagation-llm-json" readonly rows="6">{}</textarea>
+                    <div class="llm-log-wrapper">
+                      <div class="llm-log-label">LLM request log</div>
+                      <div id="propagation-llm-log" class="llm-log" aria-live="polite">
+                        <div class="llm-log-entry muted">Configure your API endpoint above and click “Generate summary with my API”.</div>
+                      </div>
+                    </div>
                   </div>
                   <div class="llm-panel">
                     <div class="llm-panel-label">LLM output</div>
@@ -392,27 +424,18 @@
                   </div>
                 </div>
                 <div class="prompt-actions">
+                  <button id="propagation-copy-prompt" type="button" class="ghost-button">Copy prompt</button>
                   <button id="propagation-copy-payload" type="button" class="ghost-button">Copy payload</button>
                   <button id="propagation-copy-summary" type="button" class="ghost-button">Copy current summary</button>
-                  <button id="propagation-copy-prompt" type="button" class="ghost-button">Copy prompt</button>
-                </div>
-                <div class="llm-log-wrapper">
-                  <div class="llm-log-label">LLM request log</div>
-                  <div id="propagation-llm-log" class="llm-log" aria-live="polite">
-                    <div class="llm-log-entry muted">Configure your API endpoint above and click “Generate summary with my API”.</div>
-                  </div>
                 </div>
               </div>
             </div>
             <div class="analysis-downloads">
               <h3>Downloads</h3>
               <div class="download-row">
-                <a id="download-propagation-json" class="ghost-button is-disabled" href="#" download="paths.json">Paths JSON</a>
-                <a id="download-propagation-text" class="ghost-button is-disabled" href="#" download="paths.txt">Summary TXT</a>
-                <a id="download-propagation-geojson" class="ghost-button is-disabled" href="#" download="map.geojson">Map GeoJSON</a>
-                <a id="download-propagation-map" class="ghost-button is-disabled" href="#" download="map.png">Map PNG</a>
-                <a id="download-propagation-map-svg" class="ghost-button is-disabled" href="#" download="map.svg">Map SVG</a>
-                <a id="download-propagation-map-pdf" class="ghost-button is-disabled" href="#" download="map.pdf">Map PDF</a>
+                <a id="download-propagation-json" class="ghost-button is-disabled" href="#" download="paths.json">Download JSON</a>
+                <a id="download-propagation-pdf" class="ghost-button is-disabled" href="#" download="map_publication.pdf">Download PDF</a>
+                <div id="propagation-local-downloads" class="download-subgroup is-hidden"></div>
               </div>
             </div>
           </section>

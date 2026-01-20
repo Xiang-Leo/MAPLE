@@ -15,7 +15,7 @@ const colorDirectionSelect = document.getElementById('color-direction');
 const latestDateInput = document.getElementById('latest-date');
 const exportTreeButton = document.getElementById('export-tree');
 const exportMapGeoJSONButton = document.getElementById('export-map-geojson');
-const exportMapImageButton = document.getElementById('export-map-image');
+const exportMapPdfButton = document.getElementById('export-map-pdf');
 const toggleSidebarBtn = document.getElementById('toggle-sidebar');
 const sidebar = document.getElementById('sidebar');
 const sidebarHandleBtn = document.getElementById('sidebar-handle');
@@ -53,14 +53,18 @@ const propagationStatusEl = document.getElementById('propagation-status');
 const propagationSummaryEl = document.getElementById('propagation-summary');
 const propagationPathsTable = document.getElementById('propagation-paths-table');
 const downloadPropagationJsonLink = document.getElementById('download-propagation-json');
-const downloadPropagationTxtLink = document.getElementById('download-propagation-text');
-const downloadPropagationGeojsonLink = document.getElementById('download-propagation-geojson');
-const downloadPropagationMapLink = document.getElementById('download-propagation-map');
-const downloadPropagationMapSvgLink = document.getElementById('download-propagation-map-svg');
-const downloadPropagationMapPdfLink = document.getElementById('download-propagation-map-pdf');
+const downloadPropagationPdfLink = document.getElementById('download-propagation-pdf');
+const propagationLocalDownloads = document.getElementById('propagation-local-downloads');
 const propagationFocusText = document.getElementById('propagation-focus-text');
 const propagationPosteriorText = document.getElementById('propagation-posterior-text');
 const propagationTimelineText = document.getElementById('propagation-timeline-text');
+const propagationLeadingCard = document.getElementById('propagation-leading');
+const propagationLeadingPathText = document.getElementById('propagation-leading-path');
+const propagationLeadingPriority = document.getElementById('propagation-leading-priority');
+const propagationLeadingSupport = document.getElementById('propagation-leading-support');
+const propagationLeadingPosterior = document.getElementById('propagation-leading-posterior');
+const propagationLeadingCount = document.getElementById('propagation-leading-count');
+const propagationLeadingTiming = document.getElementById('propagation-leading-timing');
 const propagationLlmBaseInput = document.getElementById('propagation-llm-base');
 const propagationLlmKeyInput = document.getElementById('propagation-llm-key');
 const propagationGenerateLlmButton = document.getElementById('propagation-generate-llm');
@@ -98,7 +102,9 @@ const treeMapContainer = document.getElementById('tree-map-container');
 const treeMapResizer = document.getElementById('tree-map-resizer');
 const treeHeightResizer = document.getElementById('tree-height-resizer');
 const mapHeightResizer = document.getElementById('map-height-resizer');
-const treePanelElement = document.getElementById('tree-panel-wrapper') || document.getElementById('tree-panel');
+const treePanelElement = document.getElementById('tree-panel-column')
+  || document.getElementById('tree-panel-wrapper')
+  || document.getElementById('tree-panel');
 const mapPanelElement = document.getElementById('map-panel');
 const rootPosteriorBody = rootPosteriorTable ? rootPosteriorTable.querySelector('tbody') : null;
 const pathwaysBody = pathwaysTable ? pathwaysTable.querySelector('tbody') : null;
@@ -542,13 +548,14 @@ const discreteState = {
   topK: 10,
 };
 
-const PROPAGATION_DEFAULT_PROMPT = 'You are an evolutionary dynamics assistant. Use the JSON payload to describe transmission in two parts: first summarise local (same-continent) spread, then summarise export (cross-continent) routes. Mention high-confidence origins, destinations, and timing where available. Close with up to three bullet points highlighting notable flows or uncertainties.';
+const PROPAGATION_DEFAULT_PROMPT = 'You are a MAPLE/LocalPhyloGEO engineer. Use the JSON payload to describe continuous propagation in two parts: first summarise local (same-continent) spread, then summarise export (cross-continent) routes. Mention high-confidence origins, destinations, timing, and country-level signals when available, but avoid speculating about disputed or politically sensitive territories. Close with up to three bullet points highlighting notable flows or uncertainties.';
 
 const propagationState = {
   result: null,
   exports: {},
   prompt: PROPAGATION_DEFAULT_PROMPT,
   payload: {},
+  leadingPath: null,
 };
 
 let comparisonItemCounter = 0;
@@ -2456,28 +2463,50 @@ function drawTilesOnCanvas(ctx) {
     return;
   }
   const tiles = getLeafletTileImages();
+  const mapContainer = leafletMap.getContainer && leafletMap.getContainer();
+  const containerRect = mapContainer ? mapContainer.getBoundingClientRect() : null;
   const paneOffset = getMapPaneOffset();
   tiles.forEach((tile) => {
+    if (!tile.complete || !tile.naturalWidth) {
+      return;
+    }
     const domUtil = window.L && window.L.DomUtil;
     const position = tile._leaflet_pos || (domUtil && typeof domUtil.getPosition === 'function'
       ? domUtil.getPosition(tile)
       : null);
-    if (!position) {
+    let x;
+    let y;
+    let width;
+    let height;
+    if (containerRect && typeof tile.getBoundingClientRect === 'function') {
+      const tileRect = tile.getBoundingClientRect();
+      x = tileRect.left - containerRect.left;
+      y = tileRect.top - containerRect.top;
+      width = tileRect.width;
+      height = tileRect.height;
+    } else if (position) {
+      x = position.x + paneOffset.x;
+      y = position.y + paneOffset.y;
+      width = tile.width || tile.naturalWidth || 256;
+      height = tile.height || tile.naturalHeight || 256;
+    } else {
       return;
     }
-    const width = tile.naturalWidth || tile.width || 256;
-    const height = tile.naturalHeight || tile.height || 256;
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      return;
+    }
     ctx.save();
     ctx.globalAlpha = 1;
-    ctx.drawImage(tile, position.x + paneOffset.x, position.y + paneOffset.y, width, height);
+    ctx.drawImage(tile, x, y, width, height);
     ctx.restore();
   });
 }
 
-function drawMapEdgesOnCanvas(ctx, edges, selectedIds = null) {
+function drawMapEdgesOnCanvas(ctx, edges, coordinateCache = null, selectedIds = null) {
   if (!leafletMap || !Array.isArray(edges)) {
     return;
   }
+  const cache = coordinateCache instanceof Map ? coordinateCache : nodeCoordinateCache;
   const toPoint = (coord) => {
     if (!coord || !Array.isArray(coord) || coord.length < 2) {
       return null;
@@ -2488,8 +2517,8 @@ function drawMapEdgesOnCanvas(ctx, edges, selectedIds = null) {
     return leafletMap.latLngToContainerPoint(latLng);
   };
   edges.forEach((edge) => {
-    const parentCoord = nodeCoordinateCache.get(edge.parent_id);
-    const childCoord = nodeCoordinateCache.get(edge.child_id);
+    const parentCoord = cache.get(edge.parent_id);
+    const childCoord = cache.get(edge.child_id);
     if (!parentCoord || !childCoord) {
       return;
     }
@@ -2526,12 +2555,13 @@ function drawMapEdgesOnCanvas(ctx, edges, selectedIds = null) {
   });
 }
 
-function drawMapMarkersOnCanvas(ctx, nodes, selectedIds = null) {
+function drawMapMarkersOnCanvas(ctx, nodes, coordinateCache = null, selectedIds = null) {
   if (!leafletMap || !Array.isArray(nodes)) {
     return;
   }
+  const cache = coordinateCache instanceof Map ? coordinateCache : nodeCoordinateCache;
   nodes.forEach((node) => {
-    const coord = nodeCoordinateCache.get(node.id);
+    const coord = cache.get(node.id);
     if (!coord) {
       return;
     }
@@ -2677,10 +2707,60 @@ function drawMigrationTimelineOnCanvas(ctx, selectedIds = null) {
   }
 }
 
-async function renderMapCanvas(payload, selectedIds = null) {
+function drawTimelineLabelOnCanvas(ctx, width, height) {
+  if (!ctx || !Number.isFinite(animationState.currentYear)) {
+    return;
+  }
+  const approxDate = yearFractionToDate(animationState.currentYear);
+  const dateLabel = approxDate ? formatDateLabel(approxDate) : null;
+  const text = dateLabel
+    ? `${animationState.currentYear.toFixed(2)} (${dateLabel})`
+    : animationState.currentYear.toFixed(2);
+  const hasDomain = animationState.domain
+    && Number.isFinite(animationState.domain.min)
+    && Number.isFinite(animationState.domain.max)
+    && animationState.domain.max > animationState.domain.min;
+  ctx.save();
+  ctx.font = '14px sans-serif';
+  ctx.textBaseline = 'bottom';
+  ctx.textAlign = 'left';
+  const padding = 10;
+  const metrics = ctx.measureText(text);
+  const boxWidth = Math.min(width - padding * 2, metrics.width + padding * 2);
+  const boxHeight = hasDomain ? 34 : 24;
+  const x = padding;
+  const y = height - padding;
+  ctx.globalAlpha = 0.85;
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(x - 4, y - boxHeight + 4, boxWidth, boxHeight);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(text, x + padding - 4, y);
+  if (hasDomain) {
+    const barWidth = boxWidth - padding * 2;
+    const barX = x + padding - 4;
+    const barY = y - boxHeight + 10;
+    const progress = Math.min(1, Math.max(0,
+      (animationState.currentYear - animationState.domain.min)
+        / (animationState.domain.max - animationState.domain.min)
+    ));
+    ctx.globalAlpha = 0.6;
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(barX, barY, barWidth, 4);
+    ctx.globalAlpha = 0.9;
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(barX, barY, barWidth * progress, 4);
+  }
+  ctx.restore();
+}
+
+async function renderMapCanvas(payload, selectedIds = null, options = {}) {
   if (!leafletMap) {
     throw new Error('Map is not ready.');
   }
+  const includeBaseLayers = options.includeBaseLayers !== false;
+  const includeTimelineLayer = options.includeTimelineLayer !== false;
+  const includeTimelineLabel = options.includeTimelineLabel === true;
   const size = leafletMap.getSize();
   const scale = getCanvasScaleFactor();
   const canvas = document.createElement('canvas');
@@ -2694,9 +2774,25 @@ async function renderMapCanvas(payload, selectedIds = null) {
   drawTilesOnCanvas(ctx);
   const edges = payload && Array.isArray(payload.edges) ? payload.edges : [];
   const nodes = payload && Array.isArray(payload.nodes) ? payload.nodes : [];
-  drawMapEdgesOnCanvas(ctx, edges, selectedIds);
-  drawMigrationTimelineOnCanvas(ctx, selectedIds);
-  drawMapMarkersOnCanvas(ctx, nodes, selectedIds);
+  const coordinateCache = new Map();
+  nodes.forEach((node) => {
+    const coord = extractCoordinates(node);
+    if (coord) {
+      coordinateCache.set(node.id, coord);
+    }
+  });
+  if (includeBaseLayers) {
+    drawMapEdgesOnCanvas(ctx, edges, coordinateCache, selectedIds);
+  }
+  if (includeTimelineLayer) {
+    drawMigrationTimelineOnCanvas(ctx, selectedIds);
+  }
+  if (includeBaseLayers) {
+    drawMapMarkersOnCanvas(ctx, nodes, coordinateCache, selectedIds);
+  }
+  if (includeTimelineLabel) {
+    drawTimelineLabelOnCanvas(ctx, size.x, size.y);
+  }
   return canvas;
 }
 
@@ -2736,13 +2832,17 @@ function waitForMapRenderCompletion() {
   });
 }
 
-async function downloadMapImage() {
+async function downloadMapPdf() {
   if (!leafletMap) {
     setStatus('Map is not available to export.');
     return;
   }
   if (!cachedPayload) {
-    setStatus('No tree loaded to export map image.');
+    setStatus('No tree loaded to export map.');
+    return;
+  }
+  if (!window.jspdf || !window.jspdf.jsPDF) {
+    setStatus('PDF export library is not ready.');
     return;
   }
   const { payload, usingSelection, selectedIds } = resolveDownloadPayload(cachedPayload);
@@ -2753,12 +2853,18 @@ async function downloadMapImage() {
   try {
     await waitForMapRenderCompletion();
     const canvas = await renderMapCanvas(payload, selectedIds || null);
-    const blob = await canvasToBlob(canvas);
-    downloadBlob(blob, usingSelection ? 'map-selection.png' : 'map.png');
-    setStatus(usingSelection ? 'Downloaded PNG for selected map region.' : 'Downloaded full map PNG.');
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+    const scale = getCanvasScaleFactor() || 1;
+    const pxWidth = Math.max(1, Math.round(canvas.width / scale));
+    const pxHeight = Math.max(1, Math.round(canvas.height / scale));
+    const orientation = pxWidth >= pxHeight ? 'landscape' : 'portrait';
+    const pdf = new window.jspdf.jsPDF({ orientation, unit: 'px', format: [pxWidth, pxHeight] });
+    pdf.addImage(dataUrl, 'JPEG', 0, 0, pxWidth, pxHeight);
+    pdf.save(usingSelection ? 'map-selection.pdf' : 'map.pdf');
+    setStatus(usingSelection ? 'Downloaded PDF for selected branch.' : 'Downloaded map PDF.');
   } catch (error) {
     console.error(error);
-    setStatus('Failed to render map image.');
+    setStatus(error?.message || 'Failed to export map PDF.');
   }
 }
 
@@ -3713,10 +3819,12 @@ function updateBaseMarkerVisibility() {
   const currentYear = applyFilter && Number.isFinite(animationState.currentYear)
     ? animationState.currentYear
     : null;
-  const restrictBySelection = Boolean(brushState.enabled) || Boolean(metadataSelectionState.active);
   const selectedIds = selectionState.nodeIds instanceof Set ? selectionState.nodeIds : new Set();
   const hasSelection = selectedIds.size > 0;
-  const hideAncestorsByDefault = !applyFilter;
+  const restrictBySelection = Boolean(brushState.enabled)
+    || Boolean(metadataSelectionState.active)
+    || (hasSelection && applyFilter);
+  const hideAncestorsByDefault = false;
   const visibleNodeIds = new Set();
 
   mapRenderState.markerMeta.forEach((meta, id) => {
@@ -4211,7 +4319,9 @@ function refreshMigrationLayer() {
 
   const cutoff = animationState.currentYear;
   const selected = selectionState.nodeIds;
-  const filterBySelection = selected && selected.size > 0;
+  const filterBySelection = Boolean(animationState.useTimelineFilter)
+    && selected instanceof Set
+    && selected.size > 0;
   const nodeLookup = mapRenderState.nodeById instanceof Map ? mapRenderState.nodeById : null;
 
   if (animationLayerGroup) {
@@ -4531,7 +4641,11 @@ async function exportSelectionAnimation() {
       const eased = 0.5 - (Math.cos(Math.PI * progress) / 2);
       animationState.useTimelineFilter = true;
       animationState.currentYear = minYear + (maxYear - minYear) * eased;
-      const frameCanvas = await renderMapCanvas(payload, selectionSet);
+      const frameCanvas = await renderMapCanvas(payload, selectionSet, {
+        includeBaseLayers: false,
+        includeTimelineLayer: true,
+        includeTimelineLabel: true,
+      });
       captureCtx.clearRect(0, 0, width, height);
       captureCtx.drawImage(frameCanvas, 0, 0, width, height);
       await waitMs(1000 / frameRate);
@@ -5463,10 +5577,46 @@ function updateDiscreteControlsAvailability() {
 }
 
 function supportColorScale(value = 0) {
-  const palette = ['#94a3b8', '#0ea5e9', '#2563eb', '#7c3aed', '#be123c'];
+  const palette = ['#475569', '#0ea5e9', '#2563eb', '#ea580c', '#be123c'];
   const clamped = Math.min(Math.max(Number(value) || 0, 0), 1);
   const index = Math.min(palette.length - 1, Math.round(clamped * (palette.length - 1)));
   return palette[index];
+}
+
+function resolvePropagationColor(path) {
+  if (path && typeof path === 'object') {
+    if (typeof path.color === 'string' && path.color.trim()) {
+      return path.color;
+    }
+    if (typeof path.priority_color === 'string' && path.priority_color.trim()) {
+      return path.priority_color;
+    }
+    if (typeof path.support_color === 'string' && path.support_color.trim()) {
+      return path.support_color;
+    }
+  }
+  return supportColorScale(path?.support_score);
+}
+
+function getPropagationPosteriorValue(path) {
+  if (!path) {
+    return null;
+  }
+  const keys = ['posterior_event_frequency', 'posterior_frequency', 'posterior_support'];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (Number.isFinite(path[key])) {
+      return path[key];
+    }
+  }
+  return null;
+}
+
+function formatPropagationMetric(value, digits = 2) {
+  if (!Number.isFinite(value)) {
+    return '–';
+  }
+  return formatNumber(value, digits);
 }
 
 function setPropagationStatus(message, isError = false) {
@@ -5523,8 +5673,10 @@ function resetPropagationPanel() {
   propagationState.exports = {};
   propagationState.prompt = PROPAGATION_DEFAULT_PROMPT;
   propagationState.payload = {};
+  propagationState.leadingPath = null;
   populatePropagationPaths([]);
   renderPropagationSummary('Upload BEAST outputs to generate a propagation narrative.');
+  renderPropagationLeader(null);
   updatePropagationDownloadLinks();
   clearPropagationLayer();
   setPropagationStatus('');
@@ -5537,11 +5689,11 @@ function resetPropagationPanel() {
 function updatePropagationDownloadLinks() {
   const mapping = [
     [downloadPropagationJsonLink, propagationState.exports?.paths_json, 'paths.json'],
-    [downloadPropagationTxtLink, propagationState.exports?.paths_txt, 'paths.txt'],
-    [downloadPropagationGeojsonLink, propagationState.exports?.map_geojson, 'map.geojson'],
-    [downloadPropagationMapLink, propagationState.exports?.map_png, 'map.png'],
-    [downloadPropagationMapSvgLink, propagationState.exports?.map_svg, 'map.svg'],
-    [downloadPropagationMapPdfLink, propagationState.exports?.map_pdf, 'map.pdf'],
+    [
+      downloadPropagationPdfLink,
+      propagationState.exports?.map_publication_pdf || propagationState.exports?.map_pdf,
+      'map_publication.pdf',
+    ],
   ];
   mapping.forEach(([link, href, filename]) => {
     if (!link) {
@@ -5555,6 +5707,35 @@ function updatePropagationDownloadLinks() {
       link.href = '#';
       link.classList.add('is-disabled');
     }
+  });
+  renderPropagationLocalDownloads();
+}
+
+function renderPropagationLocalDownloads() {
+  const exports = propagationState.exports?.map_local_exports;
+  const entries = exports && typeof exports === 'object' ? Object.entries(exports) : [];
+  const containers = [propagationLocalDownloads];
+  containers.forEach((container) => {
+    if (!container) {
+      return;
+    }
+    container.innerHTML = '';
+    if (!entries.length) {
+      container.classList.add('is-hidden');
+      return;
+    }
+    container.classList.remove('is-hidden');
+    entries.sort((a, b) => a[0].localeCompare(b[0]));
+    entries.forEach(([label, files]) => {
+      if (files?.pdf) {
+        const link = document.createElement('a');
+        link.className = 'ghost-button';
+        link.href = files.pdf;
+        link.textContent = `Local ${label} (PDF)`;
+        link.setAttribute('download', files.pdf.split('/').pop() || `map_local_${label}.pdf`);
+        container.appendChild(link);
+      }
+    });
   });
 }
 
@@ -5577,11 +5758,18 @@ function populatePropagationPaths(paths) {
   entries.forEach((path, index) => {
     const row = document.createElement('tr');
     const rankCell = document.createElement('td');
-    rankCell.textContent = `${index + 1}`;
+    const rankValue = Number.isFinite(path?.rank) ? path.rank : (index + 1);
+    rankCell.textContent = `${rankValue}`;
     const pathCell = document.createElement('td');
     const pathTitle = document.createElement('div');
     pathTitle.textContent = `${path.src} → ${path.dst}`;
     pathCell.appendChild(pathTitle);
+    const routeInfo = document.createElement('div');
+    routeInfo.className = 'path-meta';
+    const routeLabel = path.route_type === 'export' ? 'Export' : 'Local';
+    const priorityLabel = path.priority_label || 'Priority';
+    routeInfo.textContent = `${routeLabel} • ${priorityLabel}`;
+    pathCell.appendChild(routeInfo);
     if (path.narrative || path.description) {
       const note = document.createElement('div');
       note.className = 'path-note';
@@ -5592,13 +5780,13 @@ function populatePropagationPaths(paths) {
     supportCell.classList.add('support-cell');
     const swatch = document.createElement('span');
     swatch.className = 'color-swatch';
-    swatch.style.backgroundColor = path.color || supportColorScale(path.support_score);
+    swatch.style.backgroundColor = resolvePropagationColor(path);
     const supportValue = document.createElement('span');
     supportValue.className = 'support-value';
-    supportValue.textContent = `${formatNumber(path.support_score, 2)}`;
+    supportValue.textContent = `${formatPropagationMetric(path.support_score, 2)}`;
     const supportMeta = document.createElement('span');
     supportMeta.className = 'support-meta';
-    supportMeta.textContent = 'composite';
+    supportMeta.textContent = priorityLabel || 'Composite';
     supportCell.appendChild(swatch);
     supportCell.appendChild(supportValue);
     supportCell.appendChild(supportMeta);
@@ -5638,6 +5826,8 @@ function buildPropagationEvidenceMetrics(path) {
     return [];
   }
   const metricDefinitions = [
+    { key: 'count', label: 'Events', decimals: 0 },
+    { key: 'distance_km', label: 'Distance (km)', decimals: 1 },
     { key: 'posterior_frequency', label: 'Posterior freq', decimals: 2 },
     { key: 'posterior_support', label: 'Posterior support', decimals: 2 },
     { key: 'posterior_event_frequency', label: 'Event freq', decimals: 2 },
@@ -5652,6 +5842,67 @@ function buildPropagationEvidenceMetrics(path) {
     }
   });
   return metrics;
+}
+
+function renderPropagationLeader(path) {
+  if (!propagationLeadingCard) {
+    return;
+  }
+  const hasPath = path && typeof path === 'object';
+  propagationState.leadingPath = hasPath ? path : null;
+  if (!hasPath) {
+    if (propagationLeadingPathText) {
+      propagationLeadingPathText.textContent = 'No final path available yet.';
+    }
+    if (propagationLeadingPriority) {
+      propagationLeadingPriority.textContent = '–';
+      propagationLeadingPriority.style.backgroundColor = '#475569';
+    }
+    if (propagationLeadingSupport) {
+      propagationLeadingSupport.textContent = '–';
+    }
+    if (propagationLeadingPosterior) {
+      propagationLeadingPosterior.textContent = '–';
+    }
+    if (propagationLeadingCount) {
+      propagationLeadingCount.textContent = '–';
+    }
+    if (propagationLeadingTiming) {
+      propagationLeadingTiming.textContent = '–';
+    }
+    return;
+  }
+  const textLabel = `${path.src || '–'} → ${path.dst || '–'}`;
+  if (propagationLeadingPathText) {
+    propagationLeadingPathText.textContent = textLabel;
+  }
+  const priorityLabel = (path.priority_label || 'Priority').toString();
+  const color = resolvePropagationColor(path);
+  if (propagationLeadingPriority) {
+    propagationLeadingPriority.textContent = priorityLabel;
+    if (color) {
+      propagationLeadingPriority.style.backgroundColor = color;
+    }
+  }
+  if (propagationLeadingSupport) {
+    propagationLeadingSupport.textContent = formatPropagationMetric(path.support_score, 2);
+  }
+  if (propagationLeadingPosterior) {
+    propagationLeadingPosterior.textContent = formatPropagationMetric(
+      getPropagationPosteriorValue(path),
+      2,
+    );
+  }
+  if (propagationLeadingCount) {
+    propagationLeadingCount.textContent = Number.isFinite(path.count) ? `${path.count}` : '–';
+  }
+  if (propagationLeadingTiming) {
+    propagationLeadingTiming.textContent = formatPropagationTiming(
+      path.time_median,
+      path.time_hpd_low ?? path.time_low,
+      path.time_hpd_high ?? path.time_high,
+    );
+  }
 }
 
 function renderPropagationSummary(text) {
@@ -5793,12 +6044,12 @@ function buildArrowHead(latLngs, color) {
   if (!Array.isArray(latLngs) || latLngs.length < 2 || !ensureLeaflet()) {
     return null;
   }
-  const start = latLngs[0];
   const end = latLngs[latLngs.length - 1];
-  const dx = end.lng - start.lng;
-  const dy = end.lat - start.lat;
+  const previous = latLngs[Math.max(0, latLngs.length - 2)];
+  const dx = end.lng - previous.lng;
+  const dy = end.lat - previous.lat;
   const length = Math.sqrt(dx * dx + dy * dy) || 1;
-  const size = Math.min(3, Math.max(0.4, length * 0.2));
+  const size = Math.min(4, Math.max(0.8, length * 2.5));
   const ux = dx / length;
   const uy = dy / length;
   const left = L.latLng(
@@ -5844,26 +6095,43 @@ function renderPropagationMap(result) {
     if (!src || !dst) {
       return;
     }
-    const latLngs = [
-      L.latLng(src.latitude, src.longitude),
-      L.latLng(dst.latitude, dst.longitude),
+    const coordinateSequence = buildEdgePathCoordinates(
+      [src.latitude, src.longitude],
+      [dst.latitude, dst.longitude],
+    );
+    const fallbackCoords = [
+      [src.latitude, src.longitude],
+      [dst.latitude, dst.longitude],
     ];
-    const color = path.color || supportColorScale(path.support_score);
+    const latLngs = (coordinateSequence.length ? coordinateSequence : fallbackCoords)
+      .map((coord) => L.latLng(coord[0], coord[1]));
+    const color = resolvePropagationColor(path);
     const weight = 1.5 + Math.max(0, Number(path.normalized_weight) || 0) * 4;
+    const dashArray = path.priority_rank >= 4
+      ? '3 4'
+      : (path.priority_rank === 3 ? '6 4' : null);
     const polyline = L.polyline(latLngs, {
       color,
       weight,
       opacity: 0.9,
+      dashArray,
     });
-    const supportText = typeof path.support_score === 'number'
-      ? `Support ${formatNumber(path.support_score, 2)}`
-      : 'Support –';
-    const freqText = typeof path.posterior_frequency === 'number'
-      ? `Posterior ${formatNumber(path.posterior_frequency, 2)}`
+    const supportText = `Support ${formatPropagationMetric(path.support_score, 2)}`;
+    const posteriorValue = getPropagationPosteriorValue(path);
+    const freqText = Number.isFinite(posteriorValue)
+      ? `Posterior ${formatPropagationMetric(posteriorValue, 2)}`
       : '';
+    const priorityText = path.priority_label ? `Priority ${path.priority_label}` : '';
+    const eventsText = Number.isFinite(path.count) ? `Events ${path.count}` : '';
     const lines = [`<strong>${path.src} → ${path.dst}</strong>`, supportText];
+    if (priorityText) {
+      lines.push(priorityText);
+    }
     if (freqText) {
       lines.push(freqText);
+    }
+    if (eventsText) {
+      lines.push(eventsText);
     }
     if (path.narrative) {
       lines.push(path.narrative);
@@ -5962,6 +6230,8 @@ function handlePropagationResult(result) {
   propagationState.exports = result.exports || {};
   propagationState.prompt = result.llm_prompt || PROPAGATION_DEFAULT_PROMPT;
   propagationState.payload = result.llm_payload || {};
+  const leadingPath = result.leading_path || (Array.isArray(result.paths) ? result.paths[0] : null);
+  renderPropagationLeader(leadingPath);
   populatePropagationPaths(result.paths || []);
   renderPropagationSummary(result.summary_text || 'Summary unavailable.');
   updatePropagationDownloadLinks();
@@ -6340,9 +6610,9 @@ if (exportMapGeoJSONButton) {
   });
 }
 
-if (exportMapImageButton) {
-  exportMapImageButton.addEventListener('click', () => {
-    downloadMapImage();
+if (exportMapPdfButton) {
+  exportMapPdfButton.addEventListener('click', () => {
+    downloadMapPdf();
   });
 }
 
