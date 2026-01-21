@@ -2644,8 +2644,16 @@ class PropagationAnalysisService:
         if time_norm and cmap:
             sm = cm.ScalarMappable(norm=time_norm, cmap=cmap)
             sm.set_array([])
-            cbar = fig.colorbar(sm, ax=axes_list, orientation="horizontal", fraction=0.05, pad=0.05)
-            cbar.set_label("Median calendar year")
+            colorbar_axes = [axis for axis in axes_list if axis.figure is fig]
+            if colorbar_axes:
+                cbar = fig.colorbar(
+                    sm,
+                    ax=colorbar_axes,
+                    orientation="horizontal",
+                    fraction=0.05,
+                    pad=0.05,
+                )
+                cbar.set_label("Median calendar year")
         fig.suptitle("Local circulation (network view)", fontsize=14, weight="bold")
         fig.tight_layout(rect=(0, 0.05, 1, 0.97))
         return fig, [group.label for group, _, _ in grouped_networks]

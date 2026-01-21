@@ -5735,6 +5735,14 @@ function renderPropagationLocalDownloads() {
         link.setAttribute('download', files.pdf.split('/').pop() || `map_local_${label}.pdf`);
         container.appendChild(link);
       }
+      if (files?.geojson) {
+        const link = document.createElement('a');
+        link.className = 'ghost-button';
+        link.href = files.geojson;
+        link.textContent = `Local ${label} (JSON)`;
+        link.setAttribute('download', files.geojson.split('/').pop() || `map_local_${label}.geojson`);
+        container.appendChild(link);
+      }
     });
   });
 }
