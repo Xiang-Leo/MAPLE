@@ -4287,14 +4287,13 @@ function updateAnimationDownloadAvailability() {
   if (!downloadAnimationButton) {
     return;
   }
-  const hasSelection = selectionState.nodeIds instanceof Set && selectionState.nodeIds.size > 0;
   const hasDomain = Boolean(animationState.domain)
     && Number.isFinite(animationState?.domain?.min)
     && Number.isFinite(animationState?.domain?.max)
     && animationState.domain.min !== animationState.domain.max;
   const hasData = (Array.isArray(animationState.events) && animationState.events.length > 0)
     || (Array.isArray(animationState.nodeAppearances) && animationState.nodeAppearances.length > 0);
-  const canDownload = hasSelection && hasDomain && hasData && !animationExportState.busy;
+  const canDownload = hasDomain && hasData && !animationExportState.busy;
   downloadAnimationButton.disabled = !canDownload;
   downloadAnimationButton.textContent = animationExportState.busy
     ? 'Preparing…'
@@ -4562,11 +4561,6 @@ async function exportSelectionAnimation() {
     setStatus('Load a tree before exporting animation.');
     return;
   }
-  const selectedIds = getSelectedNodeIdsSnapshot();
-  if (!selectedIds || !selectedIds.size) {
-    setStatus('Select a branch before exporting animation.');
-    return;
-  }
   if (!animationState.domain
     || !Number.isFinite(animationState.domain.min)
     || !Number.isFinite(animationState.domain.max)
@@ -4617,11 +4611,8 @@ async function exportSelectionAnimation() {
 
   const resolvedPayload = resolveDownloadPayload(cachedPayload);
   const payload = resolvedPayload.payload || cachedPayload;
-  const selectionSet = resolvedPayload.selectedIds || selectedIds;
-  if (!selectionSet || !selectionSet.size) {
-    setStatus('Unable to resolve selected nodes for animation export.');
-    return;
-  }
+  const usingSelection = resolvedPayload.usingSelection && resolvedPayload.selectedIds && resolvedPayload.selectedIds.size > 0;
+  const selectionSet = usingSelection ? resolvedPayload.selectedIds : null;
 
   animationExportState.busy = true;
   updateAnimationDownloadAvailability();
@@ -4639,7 +4630,7 @@ async function exportSelectionAnimation() {
     for (let frame = 0; frame <= totalFrames; frame += 1) {
       const progress = frame / totalFrames;
       const eased = 0.5 - (Math.cos(Math.PI * progress) / 2);
-      animationState.useTimelineFilter = true;
+      animationState.useTimelineFilter = usingSelection;
       animationState.currentYear = minYear + (maxYear - minYear) * eased;
       const frameCanvas = await renderMapCanvas(payload, selectionSet, {
         includeBaseLayers: false,
@@ -4685,8 +4676,9 @@ async function exportSelectionAnimation() {
     return;
   }
   const blob = new Blob(chunks, { type: mimeType });
-  downloadBlob(blob, 'branch-animation.webm');
-  setStatus('Downloaded branch animation (WebM).');
+  const filename = usingSelection ? 'branch-animation.webm' : 'animation.webm';
+  downloadBlob(blob, filename);
+  setStatus(usingSelection ? 'Downloaded branch animation (WebM).' : 'Downloaded full tree animation (WebM).');
 }
 
 function stringifyValue(value) {
