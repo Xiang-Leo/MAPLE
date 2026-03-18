@@ -132,6 +132,19 @@ main {
   color: #334155;
 }
 
+.label-optional {
+  font-weight: 400;
+  font-size: 0.75rem;
+  color: #94a3b8;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+  padding: 0.05rem 0.35rem;
+  margin-left: 0.35rem;
+  vertical-align: middle;
+  letter-spacing: 0.01em;
+}
+
 .control-set > button {
   padding: 0.55rem 1.1rem;
   border-radius: 6px;
