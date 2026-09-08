@@ -12,7 +12,9 @@ authors:
     url: "https://github.com/Xiang-Leo"
 version: 1.0.0-legacy
 date-released: 2026-09-08
+doi: 10.5281/zenodo.22662142
 repository-code: "https://github.com/Xiang-Leo/MAPLE"
+repository-artifact: "https://doi.org/10.5281/zenodo.22662142"
 url: "https://github.com/Xiang-Leo/MAPLE"
 abstract: >-
   MAPLE is a local analysis and visualization application for phylogeographic
@@ -27,3 +29,7 @@ keywords:
   - MCC tree
   - migration
   - scientific visualization
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.22662142
+    description: Archived MAPLE legacy software release

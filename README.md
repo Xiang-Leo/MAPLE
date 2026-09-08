@@ -14,8 +14,9 @@ MAPLE was conceived and implemented by **Xiang Li**
 in [AUTHORS.md](AUTHORS.md), [CONTRIBUTORS.md](CONTRIBUTORS.md), and the
 [CRediT contribution statement](CREDIT.md).
 
-Citation metadata is provided in [CITATION.cff](CITATION.cff). When an archived
-release DOI becomes available, cite that immutable release in publications.
+Citation metadata is provided in [CITATION.cff](CITATION.cff). Cite the
+immutable archived release using DOI
+[`10.5281/zenodo.22662142`](https://doi.org/10.5281/zenodo.22662142).
 
 Copyright (c) 2025-2026 Xiang Li. **All rights reserved.** This repository does
 not grant an open-source license or permission to copy, modify, distribute,
