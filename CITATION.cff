@@ -1,0 +1,29 @@
+cff-version: 1.2.0
+message: >-
+  If you use this software or results produced by it, please cite the archived
+  software release and acknowledge the author. Citation does not grant a
+  license to copy, modify, or redistribute the software.
+title: "MAPLE: Migration Annotation of Phylogeographic Lineage Evolution"
+type: software
+authors:
+  - family-names: Li
+    given-names: Xiang
+    alias: Xiang-Leo
+    url: "https://github.com/Xiang-Leo"
+version: 1.0.0-legacy
+date-released: 2026-09-08
+repository-code: "https://github.com/Xiang-Leo/MAPLE"
+url: "https://github.com/Xiang-Leo/MAPLE"
+abstract: >-
+  MAPLE is a local analysis and visualization application for phylogeographic
+  tree outputs. It parses BEAST-generated MCC trees and related support files,
+  links time-scaled phylogenies with geographic spread, estimates discrete and
+  continuous propagation pathways, compares trees, and exports reusable
+  research artifacts.
+keywords:
+  - phylogeography
+  - phylogenetics
+  - BEAST
+  - MCC tree
+  - migration
+  - scientific visualization

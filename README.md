@@ -1,6 +1,27 @@
 # MAPLE
 
+> **Legacy release notice:** MAPLE is preserved as the original implementation
+> and provenance record. Future research and product development may continue
+> under a new name and architecture. Do not rewrite or remove this repository's
+> Git history when redistributing archival copies.
+
 Migration Annotation of Phylogeographic Lineage Evolution (MAPLE) provides a local viewer for continuous phylogeographic MCC trees. The FastAPI backend parses BEAST-generated MCC tree files and exposes JSON endpoints, while the static frontend renders time-scaled phylogenies, geographic spread, and trait summaries directly in the browser.
+
+## Authorship, Citation, and Copyright
+
+MAPLE was conceived and implemented by **Xiang Li**
+([@Xiang-Leo](https://github.com/Xiang-Leo)). Detailed provenance is recorded
+in [AUTHORS.md](AUTHORS.md), [CONTRIBUTORS.md](CONTRIBUTORS.md), and the
+[CRediT contribution statement](CREDIT.md).
+
+Citation metadata is provided in [CITATION.cff](CITATION.cff). When an archived
+release DOI becomes available, cite that immutable release in publications.
+
+Copyright (c) 2025-2026 Xiang Li. **All rights reserved.** This repository does
+not grant an open-source license or permission to copy, modify, distribute,
+publish, sublicense, commercially exploit, or create derivative works. See the
+full [copyright notice](COPYRIGHT). Third-party components remain under their
+respective terms.
 
 ## Feature Overview
 
